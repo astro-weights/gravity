@@ -23,6 +23,7 @@ Nothing else differs from the upstream tag. `LICENSE`, `AUTHORS`, `licenses/` an
 - Move the base only to an upstream `v*` release, never to an hourly `b*` build.
 - At most once a month, or sooner for a security fix.
 - Each move is its own pull request: rebase gravity's commits onto the new tag, update the Base table above, attach the latest drift report, and pass CI on Linux and macOS before merge.
+- After each move, look at the open Dependabot alerts. Upstream's Python and web UI manifests come along with the code but are not in the gravity release (the macOS tarball holds 3 static C++ binaries and licences). Dismiss alerts on those manifests as "not used"; fix any alert on something gravity ships.
 - gravity's own changes stay as separate commits on top of the base, so each rebase shows exactly what gravity adds.
 
 ## Drift report
