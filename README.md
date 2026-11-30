@@ -33,7 +33,7 @@ With [Homebrew](https://brew.sh/), install it from the astro-weights tap:
 brew install astro-weights/tap/gravity
 ```
 
-It conflicts with Homebrew's `llama.cpp` formula, because both install `llama-server` and `llama-cli`, so run `brew uninstall llama.cpp` first.
+It conflicts with Homebrew's `llama.cpp` formula, because both install `llama-server` and `llama-cli`. If you have `llama.cpp`, run `brew unlink llama.cpp` first; `brew link llama.cpp` switches back.
 
 Or use the install script. It needs no `sudo` and puts the binaries in `~/.local/bin`:
 
