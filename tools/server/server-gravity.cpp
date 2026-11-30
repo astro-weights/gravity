@@ -4,11 +4,31 @@
 #include "build-info.h"
 #include "sampling.h"
 
+#include <algorithm>
+#include <vector>
+
 // eval-mode defaults, listed in tools/server/README.md and --help: change = new gravity version
 static const int    GRAVITY_SEED        = 0;
 static const double GRAVITY_TEMPERATURE = 0.0;
 static const int    GRAVITY_TOP_K       = 1;
-static const char * GRAVITY_SAMPLERS[]  = { "top_k", "temperature" };
+
+// no "samplers" in the request: top_k and temperature, plus the stage of each sampling field the request sets,
+// in upstream's default order, so no field the request sets is dropped
+struct gravity_stage {
+    common_sampler_type        type;
+    std::vector<const char *>  keys; // empty: always in the chain
+};
+static const gravity_stage GRAVITY_STAGES[] = {
+    { COMMON_SAMPLER_TYPE_PENALTIES,   { "repeat_penalty", "presence_penalty", "frequency_penalty" } },
+    { COMMON_SAMPLER_TYPE_DRY,         { "dry_multiplier" } },
+    { COMMON_SAMPLER_TYPE_TOP_N_SIGMA, { "top_n_sigma" } },
+    { COMMON_SAMPLER_TYPE_TOP_K,       {} },
+    { COMMON_SAMPLER_TYPE_TYPICAL_P,   { "typical_p" } },
+    { COMMON_SAMPLER_TYPE_TOP_P,       { "top_p" } },
+    { COMMON_SAMPLER_TYPE_MIN_P,       { "min_p" } },
+    { COMMON_SAMPLER_TYPE_XTC,         { "xtc_probability" } },
+    { COMMON_SAMPLER_TYPE_TEMPERATURE, {} },
+};
 
 void gravity_prepare_params(common_params & params) {
     if (params.eval_mode) {
@@ -35,6 +55,16 @@ static bool is_absent(const json & body, const char * key) {
     return !body.contains(key) || body.at(key).is_null();
 }
 
+static json gravity_samplers(const json & body) {
+    json samplers = json::array();
+    for (const gravity_stage & st : GRAVITY_STAGES) {
+        if (st.keys.empty() || std::any_of(st.keys.begin(), st.keys.end(), [&](const char * k) { return !is_absent(body, k); })) {
+            samplers.push_back(common_sampler_type_to_str(st.type));
+        }
+    }
+    return samplers;
+}
+
 static bool gravity_covers(server_task_type type, task_response_type res_type) {
     return type == SERVER_TASK_TYPE_COMPLETION &&
            (res_type == TASK_RESPONSE_TYPE_NONE || res_type == TASK_RESPONSE_TYPE_OAI_CMPL || res_type == TASK_RESPONSE_TYPE_OAI_CHAT);
@@ -54,7 +84,7 @@ gravity_fill gravity_fill_request(const common_params & params, const json & dat
     };
     fill("seed",        GRAVITY_SEED);
     fill("temperature", GRAVITY_TEMPERATURE);
-    fill("samplers",    json(std::vector<std::string>(std::begin(GRAVITY_SAMPLERS), std::end(GRAVITY_SAMPLERS))));
+    fill("samplers",    gravity_samplers(data));
     fill("top_k",       GRAVITY_TOP_K);
 
     // an empty list means "global config" for the server, treat it as absent

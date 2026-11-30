@@ -111,6 +111,16 @@ def test_eval_mode_filled_and_echoed(start):
     g = post(s, "/completion", {**BASE, "lora": [{"id": 0, "scale": 1}]}).json()["gravity"]
     assert "lora" not in g["filled"] and g["lora"][0]["scale"] == 1
 
+    # no samplers: each sampling field the request sets keeps its stage, in upstream order
+    card = {**BASE, "temperature": 1.0, "top_k": 20, "top_p": 0.95, "presence_penalty": 1.5}
+    g = post(s, "/completion", card).json()["gravity"]
+    assert "samplers" in g["filled"] and g["samplers"] == ["penalties", "top_k", "top_p", "temperature"]
+    chat = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, "min_p": 0.1}
+    assert post(s, "/v1/chat/completions", chat).json()["gravity"]["samplers"] == ["top_k", "min_p", "temperature"]
+    # the top_p stage applies: a tiny top_p leaves one token, so the seed no longer matters
+    tiny = {**BASE, "temperature": 1.0, "top_k": 40, "top_p": 1e-9}
+    assert text(post(s, "/completion", {**tiny, "seed": 0})) == text(post(s, "/completion", {**tiny, "seed": 1}))
+
 
 def test_eval_mode_repeatable_and_strict(start):
     s = start("--eval-mode")
