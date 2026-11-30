@@ -97,6 +97,7 @@ jobs:
   dco:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,3 +113,34 @@ jobs:
               || { echo "::error::$sha has no 'Signed-off-by: $author' (git commit -s)"; bad=1; }
           done < <(git log --no-merges --format='%H%x09%an <%ae>' "$BASE_SHA..HEAD")
           exit "$bad"
+
+  # Workflow lint, same as library repo.
+  zizmor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+
+  # Red main: open one issue (or comment on it), so red not unseen.
+  main-red:
+    if: failure() && github.event_name == 'push'
+    needs: [linux, shellcheck, zizmor]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BODY: "CI red, main, ${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          n=$(gh issue list --state open --search 'in:title "CI red on main"' --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"; else gh issue create --title "CI red on main" --body "$BODY"; fi

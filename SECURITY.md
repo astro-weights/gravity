@@ -1,6 +1,6 @@
 # Security Policy
 
-> **gravity:** report a vulnerability in gravity to the astro-weights maintainers, not to llama.cpp: open an issue in this private repository with the `security` label, or tell a maintainer directly. If the flaw is also in upstream llama.cpp at the base tag (UPSTREAM.md), say so; upstream disclosure is then the maintainers' call. The rest of this file is upstream llama.cpp's policy; its guidance on untrusted models, inputs and networks applies to gravity too.
+> **gravity:** report a vulnerability in gravity to the astro-weights maintainers, not to llama.cpp: use GitHub private vulnerability reporting: [Report a vulnerability](https://github.com/astro-weights/gravity/security/advisories/new). Do not open a public issue or PR for it. If the flaw is also in upstream llama.cpp at the base tag (UPSTREAM.md), say so; upstream disclosure is then the maintainers' call. The rest of this file is upstream llama.cpp's policy; its guidance on untrusted models, inputs and networks applies to gravity too.
 
  - [**Reporting a vulnerability**](#reporting-a-vulnerability)
  - [**Requirements**](#requirements)
@@ -14,12 +14,9 @@
 
 ## Reporting a vulnerability
 
-> [!IMPORTANT]
-> The private security disclosure program is disabled until further notice. Please submit patches with fixes directly to the repo as public PRs. Emails will be ignored.
-
 If you have discovered a security vulnerability in this project that falls inside the [covered topics](#covered-topics), please report it privately. **Do not disclose it as a public issue.** This gives us time to work with you to fix the issue before public exposure, reducing the chance that the exploit will be used before a patch is released.
 
-Please disclose it as a private [security advisory](https://github.com/ggml-org/llama.cpp/security/advisories/new).
+Please disclose it as a private [security advisory](https://github.com/astro-weights/gravity/security/advisories/new).
 
 A team of volunteers on a reasonable-effort basis maintains this project. As such, please give us at least 90 days to work on a fix before public exposure.
 
