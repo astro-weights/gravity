@@ -4,10 +4,11 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [0.1.0] - unreleased
 
-Based on llama.cpp v1.0.0 (`b1b770d90`).
+Tag `gravity-v0.1.0`. gravity tags carry the `gravity-` prefix because upstream llama.cpp already uses `v0.1.0` to `v1.0.0`. Based on llama.cpp v1.0.0 (`b1b770d90`).
 
 ### Added
 
+- A prebuilt download for Apple Silicon Macs: `gravity-0.1.0-macos-arm64.tar.gz` with `llama-server`, `llama-cli` and `llama-gravity-repack`, built by `scripts/package-macos.sh` (Metal, static, macOS 13.3 or later). `llama-server --version` prints the gravity version.
 - `--model-sha256` and `--lora-sha256` check the model and each adapter file at startup; a mismatch stops the server before it loads anything.
 - `--eval-mode`: one slot, no prompt cache, every adapter at scale 0 at start, fixed defaults for absent sampling fields, refusal of routes that could run without them.
 - The `gravity` provenance object in eval-mode responses and `GET /props`: gravity `version`, upstream `build`, devices available and used, `device_info`, `layers_on_device`, `output_device`, model and adapter sha256, adapter scales, seed, temperature, samplers, and which fields were filled or overridden.
@@ -26,3 +27,10 @@ Based on llama.cpp v1.0.0 (`b1b770d90`).
 - `--lora-init-without-apply` now starts every global adapter scale at 0 (v1.0.0 left them at 1.0).
 - A request without `lora` after one with `lora` no longer reuses a prompt cache computed under the other adapter setting (upstream #30367, cherry-picked).
 - The GGUF writer, `gguf-split` and `llama-quantize` keep a file's `general.alignment`.
+
+### Known gaps
+
+- Only Metal on Apple Silicon is tested as a release binary. There is no CUDA download; CUDA builds from source and runs in a scheduled CI build.
+- `--gravity-stream` covers MoE experts only, and warmup and prompt processing still read experts through the mmap.
+- The prebuilt server has no web UI (built with `-DLLAMA_USE_PREBUILT_UI=OFF`).
+- The macOS binaries are not notarized; the tarball README says how to clear the quarantine flag.
