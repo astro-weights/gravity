@@ -2,6 +2,12 @@
 
 All notable changes to gravity are listed here. gravity is a fork of llama.cpp; this file lists only what gravity adds or changes. Upstream changes are in upstream's release notes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/); while the version is 0.x, any release may break things.
 
+## [Unreleased]
+
+### Added
+
+- `convert_hf_to_gguf.py` converts the text model of Granite Vision checkpoints whose `text_config` has no `architectures` (Granite Vision 5.0). Upstream fix #32237 (`3549c274d`), picked onto the 1.0.0 base.
+
 ## [0.1.1] - 2026-11-30
 
 Tag `gravity-v0.1.1`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.0.
