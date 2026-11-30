@@ -106,12 +106,24 @@ jobs:
           persist-credentials: false
       - env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # Upstream pick (git cherry-pick -x -s) passes without author sign-off (upstream has no DCO) when:
+        # picked sha on upstream master, author unchanged, committer signed off. Never sign off in author's name.
         run: |
+          git fetch -q --no-tags https://github.com/ggml-org/llama.cpp.git +refs/heads/master:refs/upstream/master
           bad=0
-          while IFS=$'\t' read -r sha author; do
-            git log -1 --format=%B "$sha" | grep -qiF "Signed-off-by: $author" \
-              || { echo "::error::$sha has no 'Signed-off-by: $author' (git commit -s)"; bad=1; }
-          done < <(git log --no-merges --format='%H%x09%an <%ae>' "$BASE_SHA..HEAD")
+          while IFS=$'\t' read -r sha author committer; do
+            msg=$(git log -1 --format=%B "$sha")
+            grep -qiF "Signed-off-by: $author" <<<"$msg" && continue
+            up=$(grep -oE '^\(cherry picked from commit [0-9a-f]{40}\)$' <<<"$msg" | grep -oE '[0-9a-f]{40}' | tail -n 1)
+            if [ -n "$up" ] && git merge-base --is-ancestor "$up" refs/upstream/master 2>/dev/null \
+              && [ "$(git log -1 --format='%an <%ae>' "$up")" = "$author" ] \
+              && grep -qiF "Signed-off-by: $committer" <<<"$msg"; then
+              echo "$sha: upstream pick of $up, committer sign-off"
+              continue
+            fi
+            echo "::error::$sha has no 'Signed-off-by: $author' (git commit -s), and is no upstream pick (cherry-pick -x of upstream master, same author, 'Signed-off-by: $committer')"
+            bad=1
+          done < <(git log --no-merges --format='%H%x09%an <%ae>%x09%cn <%ce>' "$BASE_SHA..HEAD")
           exit "$bad"
 
   # Workflow lint, same as library repo.
