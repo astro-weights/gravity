@@ -378,6 +378,8 @@ The defaults are constants in `tools/server/server-gravity.cpp`. Changing one is
 
 Penalty scope: in eval mode the prompt is not fed to the sampler chain, so `presence_penalty`, `frequency_penalty`, `repeat_penalty` and DRY count only the tokens the reply generates, as OpenAI and vLLM do for presence and frequency penalties. Upstream (and gravity outside eval mode) also counts the last `repeat_last_n` prompt tokens, so a reply is penalized for copying words from the prompt, such as file names from a tool result. vLLM's `repetition_penalty` also counts the prompt; eval mode's `repeat_penalty` does not.
 
+Quantization and tool calls: on small models, prefer a Q8_0 or bf16 GGUF for tool-call evals. With Gemma 4 E4B, a Q4 GGUF with a presence penalty over the whole reply repeated tool calls in a loop; the same requests on bf16 and Q8_0 did not.
+
 In eval mode every other route that could run the model or load saved KV answers HTTP 400, so no request runs an adapter without the filled defaults and the echo: `POST /lora-adapters` (set scales per request instead), `POST /slots/:id`, `/infill`, `/v1/responses`, `/v1/messages`, `/embedding(s)`, `/v1/embeddings`, `/rerank` and its aliases, `/v1/systemone`, `/v1/audio/transcriptions`, `/tts`, `/v1/audio/speech`. `GET /lora-adapters`, `/props`, `/health`, `/tokenize`, `/detokenize` and `/apply-template` stay open.
 
 In eval mode every response of the routes above carries a `gravity` object (the final chunk when streaming), also when the request filters fields with `response_fields`. Outside eval mode responses are unchanged from upstream; only `GET /props` has the object:
