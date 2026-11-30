@@ -122,6 +122,34 @@ def test_eval_mode_filled_and_echoed(start):
     assert text(post(s, "/completion", {**tiny, "seed": 0})) == text(post(s, "/completion", {**tiny, "seed": 1}))
 
 
+REPEAT = "Tom and Sam played with the ball. Tom threw the ball to"  # greedy: " Sam", a prompt token
+GREEDY = {"prompt": REPEAT, "n_predict": 1, "seed": 0, "temperature": 0, "top_k": 1,
+          "samplers": ["penalties", "top_k", "temperature"], "repeat_last_n": 64}
+
+
+def first(s: ReadyServer, body: dict) -> str:
+    return text(post(s, "/completion", body))
+
+
+def test_penalty_scope(start):
+    # upstream: the prompt feeds the penalty window, so a huge presence penalty changes the first token
+    s = start()
+    assert first(s, {**GREEDY, "presence_penalty": 50}) != first(s, GREEDY)
+    s.stop()
+
+    # eval mode: only generated tokens count, and nothing is generated before the first token
+    s = start("--eval-mode")
+    assert first(s, {**GREEDY, "presence_penalty": 50}) == first(s, GREEDY)
+    res = post(s, "/completion", {"prompt": REPEAT, "n_predict": 4, "presence_penalty": 1.5}).json()
+    g = res["gravity"]
+    n_ctx = s.get("/props").json()["default_generation_settings"]["n_ctx"]
+    assert "repeat_last_n" in g["filled"] and g["repeat_last_n"] == n_ctx
+    assert g["penalty_scope"] == "generated"
+    g = post(s, "/completion", {**BASE, "presence_penalty": 1.5, "repeat_last_n": 8}).json()["gravity"]
+    assert "repeat_last_n" not in g["filled"] and g["repeat_last_n"] == 8
+    assert "repeat_last_n" not in post(s, "/completion", BASE).json()["gravity"]["filled"]
+
+
 def test_eval_mode_repeatable_and_strict(start):
     s = start("--eval-mode")
     assert text(post(s, "/completion", BASE)) == text(post(s, "/completion", BASE))

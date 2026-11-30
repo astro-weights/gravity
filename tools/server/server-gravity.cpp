@@ -70,7 +70,7 @@ static bool gravity_covers(server_task_type type, task_response_type res_type) {
            (res_type == TASK_RESPONSE_TYPE_NONE || res_type == TASK_RESPONSE_TYPE_OAI_CMPL || res_type == TASK_RESPONSE_TYPE_OAI_CHAT);
 }
 
-gravity_fill gravity_fill_request(const common_params & params, const json & data, server_task_type type, task_response_type res_type) {
+gravity_fill gravity_fill_request(const common_params & params, const json & data, server_task_type type, task_response_type res_type, int slot_n_ctx) {
     gravity_fill gf;
     if (!params.eval_mode || !data.is_object() || !gravity_covers(type, res_type)) {
         return gf;
@@ -86,6 +86,12 @@ gravity_fill gravity_fill_request(const common_params & params, const json & dat
     fill("temperature", GRAVITY_TEMPERATURE);
     fill("samplers",    gravity_samplers(data));
     fill("top_k",       GRAVITY_TOP_K);
+    // OpenAI / vLLM semantics: presence and frequency penalties count every generated token, not the last 64
+    // (the prompt never counts in eval mode, see server_slot::init_sampler)
+    const auto & pen = GRAVITY_STAGES[0].keys; // the penalties stage
+    if (std::any_of(pen.begin(), pen.end(), [&](const char * k) { return !is_absent(data, k); })) {
+        fill("repeat_last_n", slot_n_ctx);
+    }
 
     // an empty list means "global config" for the server, treat it as absent
     const bool lora_empty = gf.body.contains("lora") && gf.body.at("lora").is_array() && gf.body.at("lora").empty();
@@ -201,6 +207,8 @@ json gravity_provenance(const common_params & params, const json & devices, cons
     g["seed"]        = tp.sampling.seed;
     g["temperature"] = tp.sampling.temp;
     g["samplers"]    = samplers;
+    g["repeat_last_n"] = tp.sampling.penalty_last_n;
+    g["penalty_scope"] = "generated"; // penalties and DRY see only the reply's tokens, never the prompt
     g["filled"]      = gf.filled;
     g["overridden"]  = gf.overridden;
     return g;
