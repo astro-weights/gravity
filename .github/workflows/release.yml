@@ -29,6 +29,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history: cmake/build-info.cmake takes the build number from `git rev-list --count HEAD`
+          # (a shallow clone gives 1, so --version said 'build 1').
+          fetch-depth: 0
+          fetch-tags: false
       # The script owns the build flags (static, Metal embedded) and writes dist/.
       - name: Build and package
         run: scripts/package-macos.sh
