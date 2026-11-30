@@ -13,7 +13,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# Budget (private repo, GitHub Free): hosted Linux about 1,200 min/month; hosted macOS only on release tags (macos.yml). No self-hosted runners.
+# Public repo: hosted runners cost nothing. Hosted macOS runs only on release tags (macos.yml, release.yml). No self-hosted runners.
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -83,6 +83,17 @@ jobs:
           key: server-models-${{ hashFiles('tools/server/tests/**/*.py') }}
 
   # Advisory while private (GitHub Free has no rulesets for private repos): every commit after the base needs git commit -s.
+  # POSIX sh: the installer runs under `curl ... | sh`, so it must not use bash features.
+  shellcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Warnings and errors fail; info notes (SC2015 on the intended `[ ] && [ ] || die`) do not.
+      - run: shellcheck -s sh -S warning scripts/install.sh
+
   dco:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
