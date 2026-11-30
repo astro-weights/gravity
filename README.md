@@ -1,5 +1,9 @@
 # gravity
 
+<p align="center">
+  <a href="https://astro-weights.dev/gravity/"><img alt="gravity: run large models on consumer hardware" src="https://astro-weights.dev/gravity/social-preview.png" width="640"></a>
+</p>
+
 **Run an open model with an adapter, and know which adapter, at what strength, on every answer.**
 
 gravity is our fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) for running the LoRA adapters that [astro-weights](https://github.com/astro-weights/astro-weights) makes. An adapter is a small course correction to a model, and when you measure one you need to know it was actually on, or actually off, for every request. Stock llama.cpp makes that easy to get wrong.
