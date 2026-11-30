@@ -2,12 +2,17 @@ name: Release
 
 # Tag `gravity-v<version>` (push one tag, never --tags): build the macOS arm64 tarball, attest it and attach it
 # to a DRAFT GitHub Release. Publishing the draft is a manual step for the user; this workflow never publishes.
-# workflow_dispatch: dry run of the same build, package and smoke test. It uploads a run artifact only, no release.
+# workflow_dispatch, and pull requests that touch this file or the package script: dry run of the same build,
+# package and smoke test. A dry run uploads a run artifact only, no release and no attestation.
 # The repo is public, so hosted macOS minutes and artifact attestations cost nothing.
 on:
   push:
     tags: ["gravity-v*"]
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-macos.sh
 
 permissions:
   contents: read
@@ -59,7 +64,8 @@ jobs:
           mv build-release.off build-release
           echo "version $v"
       # SLSA build provenance: `gh attestation verify <tarball> -R astro-weights/gravity`.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
