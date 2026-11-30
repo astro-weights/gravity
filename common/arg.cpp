@@ -3898,7 +3898,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     add_opt(common_arg(
         {"--eval-mode"},
         "reproducible evaluation: 1 slot, no prompt cache (also no --cache-ram, no idle-slot caching), no continuous batching, global LoRA scales 0; absent request fields are filled and echoed in response \"gravity.filled\": "
-        "seed=0, temperature=0, samplers=[top_k,temperature] plus the stage of each sampling field the request sets (penalties, dry, top_n_sigma, typ_p, top_p, min_p, xtc, in upstream order), top_k=1, lora=every adapter at scale 0 (also for \"lora\": []); cache_prompt=true is forced to false",
+        "seed=0, temperature=0, samplers=[top_k,temperature] plus the stage of each sampling field the request sets (penalties, dry, top_n_sigma, typ_p, top_p, min_p, xtc, in upstream order), top_k=1, repeat_last_n=slot context when the request sets a penalty, lora=every adapter at scale 0 (also for \"lora\": []); cache_prompt=true is forced to false; penalties and DRY count generated tokens only, never the prompt",
         [](common_params & params) {
             params.eval_mode = true;
         }
