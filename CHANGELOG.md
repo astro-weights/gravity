@@ -4,9 +4,13 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
-### Fixed
+## [0.1.2] - 2026-11-30
 
-- Gemma 4 tool calls: when the model opened a thought and went straight to a tool call without closing the thought, the parser kept the tool call inside the reasoning text and the reply had no tool call. The thought now also ends at `<|tool_call>`. Upstream fix #32232 (`1c2adc75f`), picked onto the 1.0.0 base.
+Tag `gravity-v0.1.2`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.0, plus the two upstream fixes listed below.
+
+What the eval-mode penalty change does and does not show: on Gemma 4 E4B tool calls (BFCL multi-turn, 20 tasks, 4 trials each, bf16 GGUF), gravity 0.1.1 scored 10/80, gravity with this change 13/80 and vLLM 13/80. The difference between 0.1.1 and this change is -3.75 points with a 95% interval of -10.00 to +1.25, so it is not evidence that the change raises the score. The change is made because it matches how OpenAI and vLLM count penalties.
+
+With a Q4 GGUF of the same model and a presence penalty applied over the whole reply, the model repeated tool calls in a loop; bf16 and Q8_0 GGUFs did not. For tool calls on small models, prefer a Q8_0 or bf16 GGUF.
 
 ### Added
 
@@ -15,6 +19,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 ### Changed
 
 - `--eval-mode`: penalties and DRY now count only the tokens the reply generates. Before, the server fed the prompt to the sampler chain, so with `presence_penalty` set the first tokens of a reply were penalized for repeating the last 64 prompt tokens (for example a file name from a tool result). OpenAI and vLLM count generated tokens only. When the request sets a repeat, presence or frequency penalty and no `repeat_last_n`, eval mode fills `repeat_last_n` with the slot's context size, so the penalty covers the whole reply. The receipt adds `repeat_last_n` and `penalty_scope: "generated"`. Outside eval mode nothing changes.
+
+### Fixed
+
+- Gemma 4 tool calls: when the model opened a thought and went straight to a tool call without closing the thought, the parser kept the tool call inside the reasoning text and the reply had no tool call. The thought now also ends at `<|tool_call>`. Upstream fix #32232 (`1c2adc75f`), picked onto the 1.0.0 base.
 
 ## [0.1.1] - 2026-11-30
 
