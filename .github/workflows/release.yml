@@ -32,9 +32,7 @@ jobs:
       # The script owns the build flags (static, Metal embedded) and writes dist/.
       - name: Build and package
         run: scripts/package-macos.sh
-      - name: Unit tests (release build tree)
-        working-directory: build-release
-        run: ctest -L main -E "test-llama-archs|test-llama-context|test-speculative-rejection-sampling" --output-on-failure --timeout 300
+      # No unit tests here: the script builds only the 3 shipped targets. macos.yml runs ctest on the same tag.
       # Tag, tarball name, CHANGELOG section and `--version` must all name the same version.
       - name: Version check and tarball smoke test
         env:
