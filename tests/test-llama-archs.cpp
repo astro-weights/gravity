@@ -1196,6 +1196,17 @@ static std::string get_device_label(ggml_backend_dev_t dev) {
     return std::string(desc) + " (" + name + ")";
 }
 
+// gravity stream: the MoE cache serves only the MUL_MAT_ID ops a GPU runs; a GPU without them never reads the cache
+// (the paravirtual Metal device of hosted macOS runners has no simdgroup reduction, so it runs no MUL_MAT)
+static bool dev_supports_mul_mat_id(ggml_backend_dev_t dev) {
+    const ggml_init_params params = { 8*ggml_tensor_overhead(), nullptr, true };
+    ggml_context_ptr ctx(ggml_init(params));
+    ggml_tensor * as  = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 64, 64, 8);
+    ggml_tensor * b   = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 64, 2, 2);
+    ggml_tensor * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, 2, 2);
+    return ggml_backend_dev_supports_op(dev, ggml_mul_mat_id(ctx.get(), as, b, ids));
+}
+
 // gravity stream: set by the log callback of test_backends
 static std::atomic<bool>   g_stream_active   = false;
 static std::atomic<bool>   g_stream_fallback = false;
@@ -1431,11 +1442,11 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
         // the cache has only a few slots (4 for 288 KiB experts), so the experts are evicted and uploaded again
         if (!devices_meta.empty()) {
             const enum ggml_backend_dev_type type = ggml_backend_dev_type(devices_meta[0]);
-            if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            if ((type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) && dev_supports_mul_mat_id(devices_meta[0])) {
                 dev_configs.emplace_back(std::vector<ggml_backend_dev_t>{devices_meta[0]}, "MoE cache", LLAMA_SPLIT_MODE_LAYER, true, 1536*1024);
                 max_device_label_length = std::max(max_device_label_length, dev_configs.back().label.length());
                 // each GPU caches the layers assigned to it
-                if (devices_meta.size() > 1) {
+                if (devices_meta.size() > 1 && std::all_of(devices_meta.begin(), devices_meta.end(), dev_supports_mul_mat_id)) {
                     dev_configs.emplace_back(devices_meta, "MoE cache, layer split", LLAMA_SPLIT_MODE_LAYER, true, 1536*1024);
                     max_device_label_length = std::max(max_device_label_length, dev_configs.back().label.length());
                 }
@@ -1444,7 +1455,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
     }
 
     if (std::none_of(dev_configs.begin(), dev_configs.end(), [](const device_config & dc) { return dc.moe_cache_size > 0; })) {
-        LOG("gravity stream: skipped (no GPU)\n");
+        LOG("gravity stream: skipped (no GPU that runs MUL_MAT_ID)\n");
     }
 
     size_t max_arch_name_length = 0;
