@@ -3,7 +3,7 @@
 #include <cstdio>
 
 // gravity release version (CHANGELOG.md, tag gravity-v<version>); "build" stays upstream llama.cpp build info
-#define GRAVITY_VERSION "0.1.0"
+#define GRAVITY_VERSION "0.1.1"
 
 int llama_build_number(void);
 
