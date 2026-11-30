@@ -17,7 +17,7 @@ die() {
 }
 
 main() {
-    version=${GRAVITY_VERSION:-0.1.0}
+    version=${GRAVITY_VERSION:-0.1.1}
     prefix=${GRAVITY_PREFIX:-$HOME/.local}
     name="gravity-$version-macos-arm64"
     url="https://github.com/astro-weights/gravity/releases/download/gravity-v$version/$name.tar.gz"
