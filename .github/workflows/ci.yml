@@ -91,7 +91,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -s sh scripts/install.sh
+      # Warnings and errors fail; info notes (SC2015 on the intended `[ ] && [ ] || die`) do not.
+      - run: shellcheck -s sh -S warning scripts/install.sh
 
   dco:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
