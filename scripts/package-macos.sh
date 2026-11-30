@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Build and package the gravity macOS arm64 (Metal) release tarball.
+# Run from the repo root: scripts/package-macos.sh
+# Output: dist/gravity-<version>-macos-arm64.tar.gz and .tar.gz.sha256
+# Static build: the binaries link only system libraries, so they run from any directory.
+set -euo pipefail
+
+version=$(sed -n 's/^#define GRAVITY_VERSION "\(.*\)"$/\1/p' common/build-info.h)
+[ -n "$version" ] || { echo "GRAVITY_VERSION not found in common/build-info.h" >&2; exit 1; }
+name="gravity-${version}-macos-arm64"
+build=build-release
+bins=(llama-server llama-cli llama-gravity-repack)
+
+# Same flags as .github/workflows/macos.yml, plus static libs and a vendored TLS library.
+cmake -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+    -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_RPC=ON -DLLAMA_USE_PREBUILT_UI=OFF \
+    -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+cmake --build "$build" --config Release -j "$(sysctl -n hw.ncpu)" --target "${bins[@]}"
+
+stage="dist/$name"
+rm -rf "$stage" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256"
+mkdir -p "$stage/bin" "$stage/licenses"
+for b in "${bins[@]}"; do
+    cp "$build/bin/$b" "$stage/bin/"
+    # only /usr/lib and /System libraries may remain
+    if otool -L "$stage/bin/$b" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+        echo "$b links a non-system library (listed above)" >&2; exit 1
+    fi
+    "$stage/bin/$b" --version >/dev/null 2>&1 || [ "$b" = llama-gravity-repack ]
+done
+
+cp LICENSE "$stage/"
+cp licenses/* "$stage/licenses/"
+cp vendor/cpp-httplib/LICENSE "$stage/licenses/LICENSE-cpp-httplib"
+cp vendor/hash/sha256/LICENSE "$stage/licenses/LICENSE-sha256"
+cp vendor/hash/xxhash/LICENSE "$stage/licenses/LICENSE-xxhash"
+cp vendor/hash/rotate-bits/LICENSE.md "$stage/licenses/LICENSE-rotate-bits"
+cp "$build"/_deps/boringssl-src/LICENSE "$stage/licenses/LICENSE-boringssl"
+
+cat > "$stage/README.md" <<EOF
+# gravity ${version} for macOS (Apple Silicon, Metal)
+
+gravity is a fork of llama.cpp: https://github.com/astro-weights/gravity
+Changes in this release: CHANGELOG.md in the repo.
+
+    bin/llama-server --version
+    bin/llama-server -m model.gguf --lora adapter.gguf --eval-mode
+
+Needs macOS 13.3 or later on an Apple Silicon Mac. If macOS blocks the
+binaries because they are not notarized, run once:
+
+    xattr -dr com.apple.quarantine ${name}
+
+LICENSE is gravity's licence (MIT, same as upstream llama.cpp). licenses/
+holds the notices of bundled third-party code.
+EOF
+
+tar -C dist -czf "dist/$name.tar.gz" "$name"
+(cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+cat "dist/$name.tar.gz.sha256"
