@@ -2,7 +2,9 @@
 
 All notable changes to gravity are listed here. gravity is a fork of llama.cpp; this file lists only what gravity adds or changes. Upstream changes are in upstream's release notes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/); while the version is 0.x, any release may break things.
 
-## [Unreleased]
+## [0.1.1] - 2026-11-30
+
+Tag `gravity-v0.1.1`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.0.
 
 ### Added
 
@@ -11,6 +13,7 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 ### Fixed
 
 - `--eval-mode`: a request without `samplers` got the chain `[top_k, temperature]` even when it set `top_p`, `min_p`, `typical_p`, `top_n_sigma`, `xtc_probability`, `dry_multiplier` or a repeat, presence or frequency penalty, so those fields had no effect and the receipt did not say so. The filled chain now adds the stage of each such field, in upstream's order; `gravity.samplers` shows it.
+- `llama-server --version` in the release download printed `build 1`, because the release build checked out only the last commit. It now prints the real upstream build number.
 
 ## [0.1.0] - 2026-11-30
 
