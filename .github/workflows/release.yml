@@ -1,0 +1,94 @@
+name: Release
+
+# Tag `gravity-v<version>` (push one tag, never --tags): build the macOS arm64 tarball, attest it and attach it
+# to a DRAFT GitHub Release. Publishing the draft is a manual step for the user; this workflow never publishes.
+# workflow_dispatch: dry run of the same build, package and smoke test. It uploads a run artifact only, no release.
+# The repo is public, so hosted macOS minutes and artifact attestations cost nothing.
+on:
+  push:
+    tags: ["gravity-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14  # arm64
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write      # Sigstore signing for the provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The script owns the build flags (static, Metal embedded) and writes dist/.
+      - name: Build and package
+        run: scripts/package-macos.sh
+      - name: Unit tests (release build tree)
+        working-directory: build-release
+        run: ctest -L main -E "test-llama-archs|test-llama-context|test-speculative-rejection-sampling" --output-on-failure --timeout 300
+      # Tag, tarball name, CHANGELOG section and `--version` must all name the same version.
+      - name: Version check and tarball smoke test
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          tars=(dist/gravity-*-macos-arm64.tar.gz)
+          [ "${#tars[@]}" -eq 1 ] || { echo "::error::expected one dist/gravity-*-macos-arm64.tar.gz, got ${#tars[@]}"; exit 1; }
+          name=$(basename "${tars[0]}" .tar.gz)
+          v=${name#gravity-}; v=${v%-macos-arm64}
+          if [ "$EVENT" = push ] && [ "$REF_NAME" != "gravity-v$v" ]; then
+            echo "::error::tag $REF_NAME does not match packaged version $v"; exit 1
+          fi
+          grep -q "^## \[$v\]" CHANGELOG.md || { echo "::error::no CHANGELOG.md section for $v"; exit 1; }
+          (cd dist && shasum -a 256 -c "$name.tar.gz.sha256")
+          t="$RUNNER_TEMP/unpack" && mkdir -p "$t" && tar -xzf "${tars[0]}" -C "$t"
+          mv build-release build-release.off  # binaries must not reach back into the build tree
+          for b in llama-server llama-cli llama-gravity-repack; do
+            [ -x "$t/$name/bin/$b" ] || { echo "::error::bin/$b missing from tarball"; exit 1; }
+          done
+          for b in llama-server llama-cli; do
+            out=$("$t/$name/bin/$b" --version 2>&1) || { echo "$out"; echo "::error::$b --version failed"; exit 1; }
+            echo "$out"
+            grep -qF "gravity $v" <<<"$out" || { echo "::error::$b --version does not print 'gravity $v'"; exit 1; }
+          done
+          mv build-release.off build-release
+          echo "version $v"
+      # SLSA build provenance: `gh attestation verify <tarball> -R astro-weights/gravity`.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  draft-release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Create draft release (never published here)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v=${GITHUB_REF_NAME#gravity-v}
+          awk -v v="$v" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
+          grep -q '^### ' notes.md || { echo "::error::no CHANGELOG.md section for $v"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "gravity $v" --notes-file notes.md
