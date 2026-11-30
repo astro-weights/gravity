@@ -259,6 +259,7 @@ struct server_batch {
 
 struct server_slot {
     int id;
+    bool accept_prompt = true; // false in eval mode: the sampler chain never sees prompt tokens
 
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
@@ -482,7 +483,8 @@ struct server_slot {
 
         int n_text = 0;
 
-        for (int i = 0; i < (int) prompt.tokens.size(); i++) {
+        // eval mode: penalties and DRY count generated tokens only (OpenAI / vLLM semantics), so the prompt is not fed
+        for (int i = 0; accept_prompt && i < (int) prompt.tokens.size(); i++) {
             const llama_token id = prompt.tokens[i];
 
             if (id != LLAMA_TOKEN_NULL) {
@@ -1529,6 +1531,7 @@ private:
             slot.mem.init(ctx_tgt, ctx_dft);
             slot.spec    = spec.get();
             slot.n_ctx   = n_ctx_slot();
+            slot.accept_prompt = !params_base.eval_mode;
 
             slot.mctx                   = mctx;
             slot.prompt.tokens.has_mtmd = mctx != nullptr;
@@ -5344,7 +5347,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             const common_chat_session & chat_session) {
     GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION || type == SERVER_TASK_TYPE_INFILL);
 
-    const gravity_fill gf = gravity_fill_request(params, data_in, type, res_type);
+    const gravity_fill gf = gravity_fill_request(params, data_in, type, res_type, meta->slot_n_ctx);
     const json & data = gf.body.is_null() ? data_in : gf.body;
 
     auto res = create_response();

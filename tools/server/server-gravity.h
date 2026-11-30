@@ -16,7 +16,8 @@ struct gravity_fill {
 
 // eval mode: write the fixed default into every absent field, never refuse
 // only for /completion, /completions, /v1/completions and /v1/chat/completions
-gravity_fill gravity_fill_request(const common_params & params, const json & data, server_task_type type, task_response_type res_type);
+// slot_n_ctx: the penalty window when the request sets a penalty but no repeat_last_n (penalties then cover the whole reply)
+gravity_fill gravity_fill_request(const common_params & params, const json & data, server_task_type type, task_response_type res_type, int slot_n_ctx);
 
 // provenance of one request, without "lora" (see gravity_set_lora); null outside eval mode, so responses stay upstream's
 json gravity_provenance(const common_params & params, const json & devices, const task_params & tp, const gravity_fill & gf);

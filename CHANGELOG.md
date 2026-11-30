@@ -12,6 +12,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 - `convert_hf_to_gguf.py` converts the text model of Granite Vision checkpoints whose `text_config` has no `architectures` (Granite Vision 5.0). Upstream fix #32237 (`3549c274d`), picked onto the 1.0.0 base.
 
+### Changed
+
+- `--eval-mode`: penalties and DRY now count only the tokens the reply generates. Before, the server fed the prompt to the sampler chain, so with `presence_penalty` set the first tokens of a reply were penalized for repeating the last 64 prompt tokens (for example a file name from a tool result). OpenAI and vLLM count generated tokens only. When the request sets a repeat, presence or frequency penalty and no `repeat_last_n`, eval mode fills `repeat_last_n` with the slot's context size, so the penalty covers the whole reply. The receipt adds `repeat_last_n` and `penalty_scope: "generated"`. Outside eval mode nothing changes.
+
 ## [0.1.1] - 2026-11-30
 
 Tag `gravity-v0.1.1`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.0.
