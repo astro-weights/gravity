@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14  # arm64
+    runs-on: macos-latest  # arm64, same image as macos.yml (macos-14 is retired); checked below
     timeout-minutes: 40
     permissions:
       contents: read
@@ -39,6 +39,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
+          [ "$(uname -m)" = arm64 ] || { echo "::error::runner is $(uname -m), tarball says arm64"; exit 1; }
           shopt -s nullglob
           tars=(dist/gravity-*-macos-arm64.tar.gz)
           [ "${#tars[@]}" -eq 1 ] || { echo "::error::expected one dist/gravity-*-macos-arm64.tar.gz, got ${#tars[@]}"; exit 1; }
