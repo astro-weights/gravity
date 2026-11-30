@@ -4,6 +4,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+### Fixed
+
+- Gemma 4 tool calls: when the model opened a thought and went straight to a tool call without closing the thought, the parser kept the tool call inside the reasoning text and the reply had no tool call. The thought now also ends at `<|tool_call>`. Upstream fix #32232 (`1c2adc75f`), picked onto the 1.0.0 base.
+
 ### Added
 
 - `convert_hf_to_gguf.py` converts the text model of Granite Vision checkpoints whose `text_config` has no `architectures` (Granite Vision 5.0). Upstream fix #32237 (`3549c274d`), picked onto the 1.0.0 base.
