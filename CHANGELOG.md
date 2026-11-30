@@ -8,7 +8,11 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 - `scripts/install.sh` installs the macOS arm64 release: `curl -fsSL https://raw.githubusercontent.com/astro-weights/gravity/main/scripts/install.sh | sh`. It checks the sha256, installs to `~/.local/bin` (`GRAVITY_PREFIX` changes the prefix, `GRAVITY_VERSION` the release) and never uses sudo.
 
-## [0.1.0] - unreleased
+### Fixed
+
+- `--eval-mode`: a request without `samplers` got the chain `[top_k, temperature]` even when it set `top_p`, `min_p`, `typical_p`, `top_n_sigma`, `xtc_probability`, `dry_multiplier` or a repeat, presence or frequency penalty, so those fields had no effect and the receipt did not say so. The filled chain now adds the stage of each such field, in upstream's order; `gravity.samplers` shows it.
+
+## [0.1.0] - 2026-11-30
 
 Tag `gravity-v0.1.0`. gravity tags carry the `gravity-` prefix because upstream llama.cpp already uses `v0.1.0` to `v1.0.0`. Based on llama.cpp v1.0.0 (`b1b770d90`).
 
