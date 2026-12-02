@@ -47,7 +47,7 @@ for c in version "cli --version"; do
     # shellcheck disable=SC2086
     "$stage/bin/gravity" $c 2>&1 | grep -qF "gravity $version" || { echo "bin/gravity $c does not print gravity $version" >&2; exit 1; }
 done
-"$stage/bin/gravity" run --list | grep -q '^qwen3.5-9b-terse ' || { echo "bin/gravity run --list does not list the catalog" >&2; exit 1; }
+"$stage/bin/gravity" run --list | grep '^qwen3.5-9b-terse ' >/dev/null || { echo "bin/gravity run --list does not list the catalog" >&2; exit 1; }
 
 cp LICENSE "$stage/"
 cp licenses/* "$stage/licenses/"
