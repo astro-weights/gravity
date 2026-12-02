@@ -67,10 +67,11 @@ click() {
     app="$dir/Gravity Click.app"
     bin=$app/Contents/MacOS/gravity-click
     [ -x "$bin" ] || die "$app not found; reinstall gravity"
+    help=
     for a in "$@"; do
-        [ "$a" = --help ] || [ "$a" = -h ] || continue
-        exec "$bin" --help
+        case $a in --help | -h) help=1 ;; esac
     done
+    [ -z "$help" ] || exec "$bin" --help
     [ -z "${GRAVITY_CLICK_DIRECT-}" ] || exec "$bin" "$@"
     tmp=$(mktemp -d) || die "cannot create a temporary folder"
     # the app notices the folder is gone and quits, so Ctrl-C leaves no overlay behind
