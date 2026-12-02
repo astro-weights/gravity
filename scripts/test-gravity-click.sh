@@ -1,7 +1,7 @@
 #!/bin/bash
-# Offline test of `gravity click`: builds gravity-click, runs it against a stub OpenAI server with
-# PNG fixtures. Every run uses --dry-run (or fails before the click code); it never clicks, takes no
-# screenshot and touches no macOS permission.
+# Offline test of `gravity click`: builds Gravity Click.app, runs it against a stub OpenAI server
+# with PNG fixtures. Every run uses --image with --dry-run (or fails before the click code), which
+# skips all permission code: it never clicks, takes no screenshot and touches no macOS permission.
 #   bash scripts/test-gravity-click.sh
 set -eu
 [ "$(uname -s)" = Darwin ] || { echo "gravity click is macOS only; skipped"; exit 0; }
@@ -14,10 +14,22 @@ pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { pass=$((pass + 1)); }
 
-swiftc -O -target arm64-apple-macos13.3 "$here/gravity-click.swift" -o "$t/gravity-click" || fail "swiftc"
+# the same script package-macos.sh runs: plist, ad-hoc signature and system-library check included
 mkdir -p "$t/pkg/bin" "$t/pkg/libexec/gravity"
+"$here/build-gravity-click-app.sh" "$t/pkg/libexec/gravity" 0.0.0-test || fail "build-gravity-click-app.sh"
 cp "$here/gravity" "$t/pkg/bin/gravity"
-cp "$t/gravity-click" "$t/pkg/libexec/gravity/gravity-click"
+app="$t/pkg/libexec/gravity/Gravity Click.app"
+bin="$app/Contents/MacOS/gravity-click"
+plutil -lint "$app/Contents/Info.plist" >/dev/null || fail "plutil"
+codesign --verify --strict "$app" || fail "codesign"
+ok
+[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = dev.astro-weights.gravity.click ] &&
+    [ "$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")" = true ] &&
+    [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 0.0.0-test ] || fail "Info.plist keys"
+ok
+# nothing in the click app reads stdin or synthesizes key events
+! grep -nE 'readLine|CGEvent\(keyboardEventSource|osascript|isatty|tcflush' "$here/gravity-click.swift" || fail "stdin or key synthesis in gravity-click.swift"
+ok
 
 # gray PNGs of the three shapes
 python3 - "$t" <<'PY'
@@ -63,12 +75,13 @@ for _ in $(seq 50); do [ -s "$t/port" ] && break; sleep 0.1; done
 [ -s "$t/port" ] || fail "stub server did not start"
 stub=http://127.0.0.1:$(cat "$t/port")
 
-# gc IMAGE REPLY [extra args]: one dry run against the stub, JSON on stdout
+# gc IMAGE REPLY [extra args]: one dry run against the stub, JSON on stdout. The binary runs
+# directly (GRAVITY_CLICK_DIRECT); the `open` path has its own tests below
 gc() {
     img=$1 reply=$2
     shift 2
     printf '%s' "$reply" >"$t/reply"
-    "$t/pkg/bin/gravity" click --dry-run --image "$t/$img.png" --scale 2 --url "$stub" "$@" "the OK button" </dev/null
+    GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/$img.png" --scale 2 --url "$stub" "$@" "the OK button" </dev/null
 }
 # check IMAGE REPLY KEY EXPECTED: JSON field KEY equals EXPECTED (a JSON value)
 check() {
@@ -109,8 +122,44 @@ ok
 # no server (a port that was just free): exit 2
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 rc=0
-"$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "http://127.0.0.1:$port" x </dev/null 2>"$t/err" || rc=$?
+GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "http://127.0.0.1:$port" x </dev/null 2>"$t/err" || rc=$?
 [ "$rc" = 2 ] && grep -q 'no server at' "$t/err" || fail "no server: rc $rc $(cat "$t/err")"
+ok
+
+# --- the real path: gravity click launches the app with `open` (no GRAVITY_CLICK_DIRECT) ---
+# dry run: the JSON comes back on stdout, exit 0
+printf '%s' '[400, 400, 600, 600]' >"$t/reply"
+rc=0
+out=$("$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --scale 2 --url "$stub" "the OK button" </dev/null 2>"$t/err") || rc=$?
+[ "$rc" = 0 ] && [ ! -s "$t/err" ] && python3 - "$out" <<'PY' || fail "open path dry run: rc $rc out '$out' err $(cat "$t/err")"
+import json, sys
+assert json.loads(sys.argv[1])["point"] == [756, 491]
+PY
+ok
+# a reply without a box: exit 4 passed through, the reply on stdout, the message on stderr
+printf '%s' '(500, 500)' >"$t/reply"
+rc=0
+out=$("$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "$stub" "the OK button" </dev/null 2>"$t/err") || rc=$?
+[ "$rc" = 4 ] && [ "$out" = '(500, 500)' ] && grep -q 'no box' "$t/err" || fail "open path no box: rc $rc out '$out' $(cat "$t/err")"
+ok
+# no server: exit 2 passed through
+rc=0
+"$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "http://127.0.0.1:$port" x </dev/null 2>"$t/err" || rc=$?
+[ "$rc" = 2 ] && grep -q 'no server at' "$t/err" || fail "open path no server: rc $rc $(cat "$t/err")"
+ok
+
+# --result: the exit code lands in the file on every path
+printf '%s' '[400, 400, 600, 600]' >"$t/reply"
+"$bin" --dry-run --image "$t/wide.png" --scale 2 --url "$stub" --result "$t/rc0" x >/dev/null
+[ "$(cat "$t/rc0")" = 0 ] || fail "--result 0: $(cat "$t/rc0")"
+ok
+printf '%s' 'none' >"$t/reply"
+rc=0
+"$bin" --dry-run --image "$t/wide.png" --url "$stub" --result "$t/rc4" x >/dev/null 2>&1 || rc=$?
+[ "$rc" = 4 ] && [ "$(cat "$t/rc4")" = 4 ] || fail "--result 4: rc $rc $(cat "$t/rc4")"
+ok
+"$bin" --result "$t/rc2" --bogus >/dev/null 2>&1 || :
+[ "$(cat "$t/rc2")" = 2 ] || fail "--result 2"
 ok
 
 # usage errors: exit 2 (all before any screen or click code)
@@ -122,23 +171,16 @@ for args in "--bogus x" "--dry-run" "--dry-run a b" "--url" "--show 0 x"; do
     ok
 done
 
-# click path (no --dry-run/--show) with stdin that is not a terminal: exit 2, no click, no newline sent
-printf '[400, 400, 600, 600]' >"$t/reply"
-rc=0
-"$t/pkg/bin/gravity" click --image "$t/wide.png" --scale 2 --url "$stub" "the OK button" </dev/null 2>"$t/err" || rc=$?
-[ "$rc" = 2 ] && grep -q 'needs a terminal' "$t/err" || fail "non-tty stdin: rc $rc $(cat "$t/err")"
-ok
-
 # an error that is not "cannot connect" is not reported as "no server": exit 2, 'request to ... failed'
 rc=0
-"$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "foo://127.0.0.1" x </dev/null 2>"$t/err" || rc=$?
+GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "foo://127.0.0.1" x </dev/null 2>"$t/err" || rc=$?
 [ "$rc" = 2 ] && grep -q 'request to foo://127.0.0.1 failed' "$t/err" && ! grep -q 'no server' "$t/err" || fail "other URL error: rc $rc $(cat "$t/err")"
 ok
 
 # --help through the wrapper and directly
 "$t/pkg/bin/gravity" click --help | grep -q '^usage: gravity click' || fail "wrapper --help"
 ok
-"$t/gravity-click" --help >/dev/null || fail "--help"
+"$bin" --help | grep -q 'Gravity Click' || fail "--help"
 ok
 
 # the overlay path (--show) never clicks: with --image it needs no permission and exits by itself.
@@ -148,6 +190,17 @@ if [ -n "${SHOW:-}" ]; then
     s=$(date +%s)
     "$t/pkg/bin/gravity" click --image "$t/wide.png" --scale 2 --show 3 --url "$stub" "the OK button" </dev/null >/dev/null
     [ $(($(date +%s) - s)) -ge 3 ] || fail "--show returned early"
+    ok
+
+    # wrapper gone (its temp folder removed, as on Ctrl-C): the app quits within 2 s, long before --show 30 ends
+    mkdir "$t/gone"
+    "$bin" --image "$t/wide.png" --scale 2 --show 30 --url "$stub" --result "$t/gone/rc" "the OK button" >/dev/null &
+    gpid=$!
+    sleep 1
+    rm -rf "$t/gone"
+    s=$(date +%s)
+    wait "$gpid" || [ $? = 1 ]
+    [ $(($(date +%s) - s)) -le 2 ] || fail "app kept running after its result folder was removed"
     ok
 fi
 

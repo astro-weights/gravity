@@ -6,12 +6,15 @@
 #   gravity cli ARGS      llama-cli ARGS
 #   gravity repack ARGS   llama-gravity-repack ARGS
 #   gravity run NAME      fetch NAME's base model and adapter (pinned by sha256) and serve them
-#   gravity click TEXT    macOS: ask a running vision server where TEXT is on screen, click after Enter
+#   gravity click TEXT    macOS: ask a running vision server where TEXT is on screen, click after Return
 #
 # GRAVITY_CACHE    where `run` keeps downloads (default: ~/Library/Caches/gravity on macOS,
 #                  ${XDG_CACHE_HOME:-~/.cache}/gravity elsewhere)
 # GRAVITY_CATALOG  the `run` catalog (default: catalog.tsv next to the binaries)
 # HF_ENDPOINT      Hugging Face mirror (default: https://huggingface.co)
+# GRAVITY_CLICK_DIRECT  tests and CI only: run the binary inside "Gravity Click.app" directly, as a
+#                  child of this shell, so macOS charges permissions to the terminal. Without it
+#                  `click` launches the app through LaunchServices, which gives it its own permissions.
 set -eu
 dir=$(dirname "$(realpath "$0")")/../libexec/gravity
 catalog=${GRAVITY_CATALOG:-$dir/catalog.tsv}
@@ -43,7 +46,7 @@ usage() {
     echo "  run      gravity run NAME [--eval] [-- llama-server args]: download and serve a"
     echo "           published adapter on its base model; gravity run --list shows the names"
     echo "  click    gravity click \"INSTRUCTION\" (macOS): ask a running Granite Vision server where to"
-    echo "           click on a screenshot, show a red dot, click after you press Enter"
+    echo "           click on a screenshot, show a red dot, click when you press Return (Esc cancels)"
     echo "  version  prints the gravity version (also --version)"
     echo
     echo "Help for one command: gravity serve --help"
@@ -54,6 +57,47 @@ launch() {
     bin=$1
     shift
     exec "$dir/$bin" "$@"
+}
+
+# click ARGS: run "Gravity Click.app" through LaunchServices (`open`), so macOS gives it its own
+# Screen Recording / mouse-event permission under that name, whatever terminal this runs in.
+# `open` returns no exit code, so the app writes it to a file; wait for it, then copy the app's
+# stdout and stderr (files, because `open` cannot attach them to this terminal) and exit with it.
+click() {
+    app="$dir/Gravity Click.app"
+    bin=$app/Contents/MacOS/gravity-click
+    [ -x "$bin" ] || die "$app not found; reinstall gravity"
+    help=
+    for a in "$@"; do
+        case $a in --help | -h) help=1 ;; esac
+    done
+    [ -z "$help" ] || exec "$bin" --help
+    [ -z "${GRAVITY_CLICK_DIRECT-}" ] || exec "$bin" "$@"
+    tmp=$(mktemp -d) || die "cannot create a temporary folder"
+    # the app notices the folder is gone and quits, so Ctrl-C leaves no overlay behind
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    : >"$tmp/out"
+    : >"$tmp/err"
+    open -n -a "$app" --stdout "$tmp/out" --stderr "$tmp/err" --args --result "$tmp/rc" "$@" ||
+        die "cannot launch $app"
+    oo=0 eo=0
+    i=0
+    while :; do
+        [ -s "$tmp/rc" ] && last=1 || last=
+        n=$(wc -c <"$tmp/out" | tr -d ' ')
+        [ "$n" -le "$oo" ] || { tail -c +$((oo + 1)) "$tmp/out"; oo=$n; }
+        n=$(wc -c <"$tmp/err" | tr -d ' ')
+        [ "$n" -le "$eo" ] || { tail -c +$((eo + 1)) "$tmp/err" >&2; eo=$n; }
+        [ -z "$last" ] || break
+        i=$((i + 1))
+        [ "$i" -le 2000 ] || { echo "gravity click: no answer from $app after 400 s" >&2; exit 2; }
+        sleep 0.2
+    done
+    rc=$(tr -d ' \n' <"$tmp/rc")
+    case $rc in '' | *[!0-9]*) die "$app returned '$rc'" ;; esac
+    exit "$rc"
 }
 
 gb() {
@@ -152,7 +196,7 @@ case "${1-}" in
     cli) shift; launch llama-cli "$@" ;;
     repack) shift; launch llama-gravity-repack "$@" ;;
     run) shift; run_model "$@" ;;
-    click) shift; [ "$(uname -s)" = Darwin ] || die "click runs on macOS only"; launch gravity-click "$@" ;;
+    click) shift; [ "$(uname -s)" = Darwin ] || die "click runs on macOS only"; click "$@" ;;
     version | --version | -v) launch llama-server --version ;;
     help | --help | -h) usage ;;
     "") usage >&2; exit 2 ;;

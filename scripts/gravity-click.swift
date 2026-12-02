@@ -1,13 +1,19 @@
-// gravity-click: `gravity click "INSTRUCTION"` (macOS only).
+// gravity-click: `gravity click "INSTRUCTION"` (macOS only), shipped as "Gravity Click.app".
 // Screenshot the main display, ask a running Granite Vision server (llama-server, OpenAI API) for
-// the bounding box of the UI element, show a red dot at its centre, and click there only after
-// you press Enter on an empty line. Build: swiftc -O -target arm64-apple-macos13.3 gravity-click.swift
+// the bounding box of the UI element, show a red dot with a label at its centre, and click there only
+// after you press Return on the dot (Esc cancels). Build the app: scripts/build-gravity-click-app.sh
+// (a bare binary: swiftc -O -target arm64-apple-macos13.3 gravity-click.swift).
+//
+// Runs as a bundle so macOS charges Screen Recording and mouse-event permission to "Gravity Click"
+// and not to the terminal that started it. scripts/gravity launches it with `open`, which cannot
+// return an exit code, so --result FILE receives it (every exit goes through finish()).
 //
 // Exit codes: 0 done (or --dry-run/--show), 1 cancelled, 2 usage or no server, 3 permission missing,
 // 4 the model reply holds no box.
 //
-// The only code that posts mouse events is click(at:), reached from the Enter handler in main.
-// --dry-run and --show return before the Enter prompt; no other path calls click(at:).
+// The only code that posts mouse events is click(at:), reached from the Return handler in main.
+// --dry-run and --show return before the key monitor exists; no other path calls click(at:).
+// Nothing here reads stdin or synthesizes key events.
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -27,17 +33,31 @@ func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double,
 }
 
 // ---- plumbing ------------------------------------------------------------------------------------
+setvbuf(stdout, nil, _IONBF, 0)  // output is a file under `open`: show it as it happens
+var resultPath: String?
+/// The one way out: records the exit code in --result FILE (the wrapper waits for that file).
+/// atomically: the file appears complete (temp file + rename), never empty.
+func finish(_ code: Int32) -> Never {
+    if let p = resultPath { try? "\(code)\n".write(toFile: p, atomically: true, encoding: .utf8) }
+    exit(code)
+}
+/// gravity click removes the folder of --result when it ends (Ctrl-C, its 400 s timeout): nobody is
+/// waiting for an answer any more, so this app must not click or keep a live overlay up.
+func wrapperGone() -> Bool {
+    guard let p = resultPath else { return false }
+    return !FileManager.default.fileExists(atPath: (p as NSString).deletingLastPathComponent)
+}
 func fail(_ code: Int32, _ msg: String) -> Never {
     FileHandle.standardError.write(Data("gravity click: \(msg)\n".utf8))
-    exit(code)
+    finish(code)
 }
 
 let usage = """
 usage: gravity click [options] "INSTRUCTION"
 
-Takes a screenshot of the main display, asks a running Granite Vision server where
-INSTRUCTION is, shows a red dot there, and clicks only after you press Enter on an empty
-line. Anything else, EOF or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
+Runs as the app "Gravity Click". Takes a screenshot of the main display, asks a running Granite
+Vision server where INSTRUCTION is, and shows a red dot there. Press Return to click on the dot;
+Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
 
   --url URL        the server (default http://127.0.0.1:9931); start one with
                    gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
@@ -45,10 +65,13 @@ line. Anything else, EOF or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
   --show SECONDS   show the red dot that long, then exit; never clicks
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
+  --result FILE    write the exit code to FILE (gravity click sets this)
   --help           this text
 
-Needs Screen Recording permission for your terminal app, and permission to post mouse events to
-click (Accessibility; System & App Protection Override on macOS 27.3 and later).
+Permissions belong to "Gravity Click" in System Settings > Privacy & Security, not to your
+terminal: Screen Recording, and to click, System & App Protection Override on macOS 27.3 and
+later (Accessibility before). The first run asks for what is missing, opens System Settings and
+exits 3; switch both on for "Gravity Click", then run gravity click again (no restart needed).
 """
 
 var instruction: String?
@@ -69,9 +92,10 @@ func number(_ opt: String) -> Double {
 }
 while let a = argv.popFirst() {
     switch a {
-    case "--help", "-h": print(usage); exit(0)
+    case "--help", "-h": print(usage); finish(0)
     case "--url": url = value(a)
     case "--image": imagePath = value(a)
+    case "--result": resultPath = value(a)
     case "--scale": scaleOverride = number(a)
     case "--show": showSeconds = number(a)
     case "--dry-run": dryRun = true
@@ -83,25 +107,31 @@ while let a = argv.popFirst() {
 }
 guard let instruction else { fail(2, "INSTRUCTION missing (see gravity click --help)") }
 
-// The click path (no --dry-run, no --show) confirms with Enter, which must come from a person at a
-// terminal: piped stdin could click with nobody there. Checked first, before any screen or model work.
-if !dryRun && showSeconds == nil && isatty(STDIN_FILENO) == 0 {
-    fail(2, "needs a terminal to confirm the click; use --dry-run or --show")
-}
-
-// ---- permissions: check and explain, never request -------------------------------------------------
-func needAccessibility() {
+// ---- permissions: all checked up front, so one visit to System Settings fixes everything ---------
+let clicks = !dryRun && showSeconds == nil
+func hasPostAccess() -> Bool {
     // the click posts CGEvents: PostEvent access is the real requirement. macOS 27 moved it from
     // Accessibility (where AXIsProcessTrusted stays false) to System & App Protection Override.
-    if CGPreflightPostEventAccess() || AXIsProcessTrusted() { return }
-    // macOS 27.3 only lists an app there after it asks, so ask (the standard system request; the
-    // user still switches it on). Only reached on the click path, never with --dry-run or --show.
-    _ = CGRequestPostEventAccess()
-    fail(3, "clicking needs permission to post mouse events. macOS was just asked: open System Settings > Privacy & Security > System & App Protection Override (Accessibility before macOS 27), switch your terminal app on, restart it, and run this again.")
+    CGPreflightPostEventAccess() || AXIsProcessTrusted()
 }
 
-if imagePath == nil && !CGPreflightScreenCaptureAccess() {
-    fail(3, "no Screen Recording permission. Open System Settings > Privacy & Security > Screen Recording, enable your terminal app, then restart it.")
+if imagePath == nil {  // --image (tests) takes no screenshot: no permission code runs at all
+    let needScreen = !CGPreflightScreenCaptureAccess()
+    let needPost = clicks && !hasPostAccess()
+    if needScreen || needPost {
+        // macOS lists an app in those panes only after it asked; the user still switches them on
+        if needScreen { _ = CGRequestScreenCaptureAccess() }
+        if needPost { _ = CGRequestPostEventAccess() }
+        let pane = "x-apple.systempreferences:com.apple.preference.security"
+        let target = needScreen ? "Privacy_ScreenCapture" : "Privacy_Accessibility"
+        if !(URL(string: pane + "?" + target).map { NSWorkspace.shared.open($0) } ?? false) {
+            _ = URL(string: pane).map { NSWorkspace.shared.open($0) }
+        }
+        var toggles = [String]()
+        if needScreen { toggles.append("Screen Recording") }
+        if needPost { toggles.append("System & App Protection Override (Accessibility before macOS 27.3)") }
+        fail(3, "Gravity Click needs permission. System Settings is open at Privacy & Security: switch \"Gravity Click\" on under \(toggles.joined(separator: " and ")). Then run gravity click again (no terminal restart needed).")
+    }
 }
 
 // ---- screenshot ----------------------------------------------------------------------------------
@@ -115,7 +145,7 @@ if let p = imagePath {
     p.arguments = ["-x", "-m", "-t", "png", shot]
     do { try p.run() } catch { fail(3, "cannot run screencapture: \(error.localizedDescription)") }
     p.waitUntilExit()
-    if p.terminationStatus != 0 { fail(3, "screencapture failed (is Screen Recording enabled for your terminal?)") }
+    if p.terminationStatus != 0 { fail(3, "screencapture failed (is Screen Recording on for Gravity Click?)") }
 }
 guard let png = FileManager.default.contents(atPath: shot),
       let src = CGImageSourceCreateWithData(png as CFData, nil),
@@ -187,26 +217,40 @@ if dryRun {
     ]
     let j = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
     print(String(decoding: j, as: UTF8.self))
-    exit(0)
+    finish(0)
 }
 
 // ---- overlay -------------------------------------------------------------------------------------
 final class Dot: NSView {
     var at = CGPoint.zero
+    let text = NSAttributedString(string: "Return: click   Esc: cancel", attributes: [
+        .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white])
     override var isFlipped: Bool { true }  // view coordinates are points from the top left
     override func draw(_ dirtyRect: NSRect) {
         NSColor.white.setFill()
         NSBezierPath(ovalIn: NSRect(x: at.x - 14, y: at.y - 14, width: 28, height: 28)).fill()
         NSColor.red.setFill()
         NSBezierPath(ovalIn: NSRect(x: at.x - 12, y: at.y - 12, width: 24, height: 24)).fill()
+        // white text on a dark rounded rect: readable on light and dark screens; left of the dot at the right edge
+        let ts = text.size(), w = ts.width + 20, h = ts.height + 10
+        let x = at.x + 22 + w > bounds.width ? at.x - 22 - w : at.x + 22
+        let r = NSRect(x: x, y: min(max(at.y - h / 2, 4), bounds.height - h - 4), width: w, height: h)
+        let box = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+        NSColor(white: 0.1, alpha: 0.9).setFill()
+        box.fill()
+        NSColor(white: 1, alpha: 0.6).setStroke()
+        box.stroke()
+        text.draw(at: NSPoint(x: r.minX + 10, y: r.minY + 5))
     }
 }
+/// A borderless window refuses key status by default; without it Return would never arrive.
+final class OverlayWindow: NSWindow { override var canBecomeKey: Bool { true } }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let view = Dot(frame: NSRect(origin: .zero, size: screenFrame.size))
 view.at = point
-let win = NSWindow(contentRect: screenFrame, styleMask: .borderless, backing: .buffered, defer: false)
+let win = OverlayWindow(contentRect: screenFrame, styleMask: .borderless, backing: .buffered, defer: false)
 win.isOpaque = false
 win.backgroundColor = .clear
 win.hasShadow = false
@@ -214,18 +258,25 @@ win.ignoresMouseEvents = true
 win.level = .screenSaver
 win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
 win.contentView = view
-win.orderFrontRegardless()
 
 let pt = "(\(Int(point.x.rounded())), \(Int(point.y.rounded())))"
 print("\"\(instruction)\" -> \(pt)")
+print("Return on the dot to click, Esc to cancel")
 
-if let secs = showSeconds {
-    DispatchQueue.main.asyncAfter(deadline: .now() + secs) { exit(0) }
-    app.run()
-    exit(0)
+// the wrapper may have gone while the model was thinking: no overlay, no keyboard focus, no click
+if wrapperGone() { finish(1) }
+Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+    if wrapperGone() { finish(1) }
 }
 
-// ---- the click: reached only from the Enter handler below ----------------------------------------
+if let secs = showSeconds {
+    win.orderFrontRegardless()
+    DispatchQueue.main.asyncAfter(deadline: .now() + secs) { finish(0) }
+    app.run()
+    finish(0)
+}
+
+// ---- the click: reached only from the Return handler below ---------------------------------------
 func click(at p: CGPoint) {
     let src = CGEventSource(stateID: .hidSystemState)
     for (type, name) in [(CGEventType.mouseMoved, "move"), (.leftMouseDown, "down"), (.leftMouseUp, "up")] {
@@ -236,18 +287,33 @@ func click(at p: CGPoint) {
     }
 }
 
-needAccessibility()  // before the prompt, so Enter is never pressed in vain
-tcflush(STDIN_FILENO, TCIFLUSH)  // drop Enter typed while the model was thinking
-print("Click at \(pt)? Press Enter to click, anything else to cancel.")
-Thread.detachNewThread {
-    let line = readLine(strippingNewline: true)
-    DispatchQueue.main.async {
-        guard let line, line.isEmpty else { print("cancelled"); exit(1) }
+app.activate(ignoringOtherApps: true)
+let shownAt = ProcessInfo.processInfo.systemUptime  // same clock as NSEvent.timestamp
+win.makeKeyAndOrderFront(nil)
+// Return arms on a fresh key down and clicks on the matching key up, so the key is already released
+// when the app exits and Return never reaches the app that was just clicked. Esc or any other key
+// cancels on key down.
+var returnDown = false
+NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in
+    let isReturn = e.keyCode == 36 || e.keyCode == 76  // Return, keypad Enter
+    if e.type == .keyUp {
+        guard returnDown && isReturn else { return nil }
         win.orderOut(nil)
-        needAccessibility()
+        if wrapperGone() { finish(1) }
+        if !hasPostAccess() { fail(3, "permission to post mouse events is gone; nothing was clicked") }
         click(at: point)
-        exit(0)
+        finish(0)
     }
+    // keys typed before the dot appeared, and held-down keys, never count
+    if e.isARepeat || e.timestamp < shownAt { return nil }
+    guard isReturn else { print("cancelled"); finish(1) }
+    returnDown = true
+    return nil
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + ENTER_TIMEOUT) { print("timed out; cancelled"); exit(1) }
+// Activation can be refused (cooperative since macOS 14): then Return would go to another app and
+// the dot would lie. Give it a moment, then insist on being the key window.
+DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+    if !(NSApp.isActive && win.isKeyWindow) { print("could not take keyboard focus; nothing clicked"); finish(1) }
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + ENTER_TIMEOUT) { print("timed out; cancelled"); finish(1) }
 app.run()

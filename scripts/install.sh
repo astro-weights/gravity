@@ -60,8 +60,12 @@ Build from source instead: https://github.com/astro-weights/gravity"
     for f in "$src"/libexec/gravity/* "$src/bin/gravity"; do
         d=$prefix/${f#"$src"/}
         # copy then rename: overwriting a running or signed binary in place can make macOS kill it
-        cp "$f" "$(dirname "$d")/.$(basename "$d").new"
-        mv -f "$(dirname "$d")/.$(basename "$d").new" "$d"
+        # (cp -R: libexec/gravity also holds a directory, "Gravity Click.app")
+        new=$(dirname "$d")/.$(basename "$d").new
+        rm -rf "$new"
+        cp -R "$f" "$new"
+        [ ! -d "$d" ] || rm -rf "$d"  # mv would put the new directory inside the old one
+        mv -f "$new" "$d"
     done
     rm -rf "$prefix/share/gravity"
     mkdir "$prefix/share/gravity"
