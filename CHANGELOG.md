@@ -8,6 +8,14 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 - `scripts/install.sh` installs the 0.1.4 layout: `gravity` to `~/.local/bin` and the binaries to `~/.local/libexec/gravity`. It removes the `llama-server`, `llama-cli` and `llama-gravity-repack` that 0.1.0 to 0.1.3 put in `~/.local/bin`; a `llama-server` or `llama-cli` there that is not gravity's is kept. It installs 0.1.4 and later only.
 
+## [0.1.4] - 2026-12-01
+
+Tag `gravity-v0.1.4`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.3. Only the macOS package changes.
+
+### Changed
+
+- The macOS package has one command, `gravity`: `gravity serve` runs `llama-server`, `gravity cli` runs `llama-cli`, `gravity repack` runs `llama-gravity-repack`, and `gravity --version` prints the version. Arguments pass through unchanged. The three binaries moved from `bin/` to `libexec/gravity/`, off PATH, so gravity no longer clashes with Homebrew's `llama.cpp`.
+
 ## [0.1.3] - 2026-12-01
 
 Tag `gravity-v0.1.3`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.2. Only the macOS package changes.

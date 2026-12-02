@@ -56,13 +56,14 @@ jobs:
           (cd dist && shasum -a 256 -c "$name.tar.gz.sha256")
           t="$RUNNER_TEMP/unpack" && mkdir -p "$t" && tar -xzf "${tars[0]}" -C "$t"
           mv build-release build-release.off  # binaries must not reach back into the build tree
-          for b in llama-server llama-cli llama-gravity-repack; do
-            [ -x "$t/$name/bin/$b" ] || { echo "::error::bin/$b missing from tarball"; exit 1; }
+          g="$t/$name/bin/gravity" && x="$t/$name/libexec/gravity"
+          for f in "$g" "$x/llama-server" "$x/llama-cli" "$x/llama-gravity-repack"; do
+            [ -x "$f" ] || { echo "::error::${f#"$t/$name/"} missing from tarball"; exit 1; }
           done
-          for b in llama-server llama-cli; do
-            out=$("$t/$name/bin/$b" --version 2>&1) || { echo "$out"; echo "::error::$b --version failed"; exit 1; }
+          for c in "" serve cli; do
+            out=$("$g" ${c:+"$c"} --version 2>&1) || { echo "$out"; echo "::error::gravity $c --version failed"; exit 1; }
             echo "$out"
-            grep -qF "gravity $v" <<<"$out" || { echo "::error::$b --version does not print 'gravity $v'"; exit 1; }
+            grep -qF "gravity $v" <<<"$out" || { echo "::error::gravity $c --version does not print 'gravity $v'"; exit 1; }
           done
           mv build-release.off build-release
           echo "version $v"
