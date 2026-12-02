@@ -16,7 +16,7 @@ ok() {
     pass=$((pass + 1))
 }
 sha() {
-    shasum -a 256 "$1" | cut -d ' ' -f 1
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d ' ' -f 1
 }
 
 # package layout: bin/gravity + libexec/gravity/llama-server (stub)
@@ -108,6 +108,12 @@ head -c 20 "$h" >"$t/cache/$hs.gguf.part"
 gr run big 2>"$t/err"
 [ "$(sha "$t/cache/$hs.gguf")" = "$hs" ] || fail "resume: wrong file"
 [ -e "$t/cache/$hs.gguf.part" ] && fail "resume: .part left"
+ok
+
+# default cache: ~/Library/Caches/gravity on macOS, $XDG_CACHE_HOME/gravity elsewhere
+if [ "$(uname -s)" = Darwin ]; then want=$t/home/Library/Caches/gravity; else want=$t/xdg/gravity; fi
+env -u GRAVITY_CACHE HOME="$t/home" XDG_CACHE_HOME="$t/xdg" "$t/pkg/bin/gravity" run tiny 2>/dev/null
+[ -f "$want/$bs.gguf" ] || fail "default cache: no $want/$bs.gguf"
 ok
 
 # other commands still dispatch; unknown command exits 2
