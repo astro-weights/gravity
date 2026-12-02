@@ -27,16 +27,9 @@ func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double,
 }
 
 // ---- plumbing ------------------------------------------------------------------------------------
-var tmpShot: String?
-
-func quit(_ code: Int32) -> Never {
-    if let t = tmpShot { try? FileManager.default.removeItem(atPath: t) }
-    exit(code)
-}
-
 func fail(_ code: Int32, _ msg: String) -> Never {
     FileHandle.standardError.write(Data("gravity click: \(msg)\n".utf8))
-    quit(code)
+    exit(code)
 }
 
 let usage = """
@@ -89,6 +82,12 @@ while let a = argv.popFirst() {
 }
 guard let instruction else { fail(2, "INSTRUCTION missing (see gravity click --help)") }
 
+// The click path (no --dry-run, no --show) confirms with Enter, which must come from a person at a
+// terminal: piped stdin could click with nobody there. Checked first, before any screen or model work.
+if !dryRun && showSeconds == nil && isatty(STDIN_FILENO) == 0 {
+    fail(2, "needs a terminal to confirm the click; use --dry-run or --show")
+}
+
 // ---- permissions: check and explain, never request -------------------------------------------------
 func needAccessibility() {
     if AXIsProcessTrusted() { return }
@@ -105,7 +104,6 @@ if let p = imagePath {
     shot = p
 } else {
     shot = NSTemporaryDirectory() + "gravity-click-\(getpid()).png"
-    tmpShot = shot
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     p.arguments = ["-x", "-m", "-t", "png", shot]
@@ -119,6 +117,7 @@ guard let png = FileManager.default.contents(atPath: shot),
       let pw = props[kCGImagePropertyPixelWidth] as? Double,
       let ph = props[kCGImagePropertyPixelHeight] as? Double, pw > 0, ph > 0
 else { fail(2, "cannot read a PNG from \(shot)") }
+if imagePath == nil { try? FileManager.default.removeItem(atPath: shot) }  // the bytes are in memory
 
 // ---- model call ----------------------------------------------------------------------------------
 let body: [String: Any] = [
@@ -147,7 +146,11 @@ URLSession.shared.dataTask(with: req) { d, r, e in
     done.signal()
 }.resume()
 done.wait()
-if respErr != nil { fail(2, noServer) }
+if let e = respErr {
+    let code = (e as? URLError)?.code
+    fail(2, code == .cannotConnectToHost || code == .cannotFindHost
+        ? noServer : "request to \(url) failed: \(e.localizedDescription)")
+}
 guard respCode == 200, let rd = respData,
       let obj = try? JSONSerialization.jsonObject(with: rd) as? [String: Any],
       let choice = (obj["choices"] as? [[String: Any]])?.first,
@@ -178,7 +181,7 @@ if dryRun {
     ]
     let j = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
     print(String(decoding: j, as: UTF8.self))
-    quit(0)
+    exit(0)
 }
 
 // ---- overlay -------------------------------------------------------------------------------------
@@ -211,8 +214,9 @@ let pt = "(\(Int(point.x.rounded())), \(Int(point.y.rounded())))"
 print("\"\(instruction)\" -> \(pt)")
 
 if let secs = showSeconds {
-    DispatchQueue.main.asyncAfter(deadline: .now() + secs) { quit(0) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + secs) { exit(0) }
     app.run()
+    exit(0)
 }
 
 // ---- the click: reached only from the Enter handler below ----------------------------------------
@@ -227,16 +231,17 @@ func click(at p: CGPoint) {
 }
 
 needAccessibility()  // before the prompt, so Enter is never pressed in vain
+tcflush(STDIN_FILENO, TCIFLUSH)  // drop Enter typed while the model was thinking
 print("Click at \(pt)? Press Enter to click, anything else to cancel.")
 Thread.detachNewThread {
     let line = readLine(strippingNewline: true)
     DispatchQueue.main.async {
-        guard let line, line.isEmpty else { print("cancelled"); quit(1) }
+        guard let line, line.isEmpty else { print("cancelled"); exit(1) }
         win.orderOut(nil)
         needAccessibility()
         click(at: point)
-        quit(0)
+        exit(0)
     }
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + ENTER_TIMEOUT) { print("timed out; cancelled"); quit(1) }
+DispatchQueue.main.asyncAfter(deadline: .now() + ENTER_TIMEOUT) { print("timed out; cancelled"); exit(1) }
 app.run()

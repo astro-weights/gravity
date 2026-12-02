@@ -122,6 +122,19 @@ for args in "--bogus x" "--dry-run" "--dry-run a b" "--url" "--show 0 x"; do
     ok
 done
 
+# click path (no --dry-run/--show) with stdin that is not a terminal: exit 2, no click, no newline sent
+printf '[400, 400, 600, 600]' >"$t/reply"
+rc=0
+"$t/pkg/bin/gravity" click --image "$t/wide.png" --scale 2 --url "$stub" "the OK button" </dev/null 2>"$t/err" || rc=$?
+[ "$rc" = 2 ] && grep -q 'needs a terminal' "$t/err" || fail "non-tty stdin: rc $rc $(cat "$t/err")"
+ok
+
+# an error that is not "cannot connect" is not reported as "no server": exit 2, 'request to ... failed'
+rc=0
+"$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "foo://127.0.0.1" x </dev/null 2>"$t/err" || rc=$?
+[ "$rc" = 2 ] && grep -q 'request to foo://127.0.0.1 failed' "$t/err" && ! grep -q 'no server' "$t/err" || fail "other URL error: rc $rc $(cat "$t/err")"
+ok
+
 # --help through the wrapper and directly
 "$t/pkg/bin/gravity" click --help | grep -q '^usage: gravity click' || fail "wrapper --help"
 ok
