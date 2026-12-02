@@ -212,10 +212,10 @@ ok
 
 # --zoom: second pass on a 0.33 crop around the first answer, upscaled to the full size.
 # wide 3024x1964, first [400,400,600,600] -> px (1512, 982); crop 998x648 at (1013, 658)
-zoom() {  # FIRST SECOND KEY WANT
+zoom() {  # FIRST SECOND KEY WANT [IMAGE]
     printf '%s\n%s\n' "$1" "$2" >"$t/queue"
     : >"$t/sizes"
-    out=$(gc wide unused --zoom) || fail "--zoom $1 / $2: exit $?"
+    out=$(gc "${5:-wide}" unused --zoom) || fail "--zoom $1 / $2: exit $?"
     python3 - "$out" "$3" "$4" <<'PY' || fail "--zoom $1 / $2: $3 got $out, want $4"
 import json, sys
 j = json.loads(sys.argv[1])
@@ -224,7 +224,7 @@ for k in sys.argv[2].split("."):
     v = v[k]
 sys.exit(v != json.loads(sys.argv[3]))
 PY
-    [ "$(cat "$t/sizes")" = "3024 1964
+    [ "${5:-wide}" != wide ] || [ "$(cat "$t/sizes")" = "3024 1964
 3024 1964" ] || fail "--zoom sent sizes $(cat "$t/sizes")"
     ok
 }
@@ -235,6 +235,14 @@ zoom '[0, 0, 0, 0]' '[1000, 1000, 1000, 1000]' image_px '[998, 648]'  # crop cla
 zoom '[1000, 1000, 1000, 1000]' '[0, 0, 0, 0]' zoom.crop '[2026, 1316, 998, 648]'
 zoom '[400, 400, 600, 600]' 'no box here' image_px '[1512, 982]'  # second pass unparsed: first answer
 zoom '[400, 400, 600, 600]' '[0, 0, 0, 0]' point '[506.5, 329]'
+# tall 1000x2000, first centre (500, 900): crop centred on the plain point (500, 1800), clamped to
+# y0 1340 (reference behaviour); the tall169 point (500, 1600) stays the fallback
+zoom '[450, 850, 550, 950]' '[0, 0, 0, 0]' zoom.crop '[335, 1340, 330, 660]' tall
+zoom '[450, 850, 550, 950]' 'no box here' image_px '[500, 1600]' tall
+printf '%s\n%s\n' '[450, 850, 550, 950]' '[0, 0, 0, 0]' >"$t/queue"
+out=$(GRAVITY_CLICK_ZOOM_TALL169=1 gc tall unused --zoom)
+python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1])["zoom"]["crop"] != [335, 1270, 330, 660])' "$out" || fail "GRAVITY_CLICK_ZOOM_TALL169=1: $out"
+ok
 # without --zoom: one request, "zoom": null
 : >"$t/sizes"
 out=$(gc wide '[400, 400, 600, 600]')

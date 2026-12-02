@@ -255,8 +255,13 @@ var (ix, iy) = toImagePx(xm, ym, pw, ph)
 // ---- optional second pass on a zoomed crop (Research a33u) -------------------------------------
 var zoomInfo: Any = NSNull()
 if zoom {
+    // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
+    // the gain. ponytail: GRAVITY_CLICK_ZOOM_TALL169=1 centres on the tall169 point instead, for
+    // Research's A/B (reaches the app only with GRAVITY_CLICK_DIRECT=1); drop after their rerun.
+    let (cx, cy) = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_TALL169"] == "1"
+        ? (ix, iy) : (min(max(xm / FRAME * pw, 0), pw - 1), min(max(ym / FRAME * ph, 0), ph - 1))
     let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
-    let x0 = min(max((ix - cw / 2).rounded(), 0), pw - cw), y0 = min(max((iy - ch / 2).rounded(), 0), ph - ch)
+    let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
     let full = CGImageSourceCreateImageAtIndex(src, 0, nil)
     let out = NSMutableData()
     guard let crop = full?.cropping(to: CGRect(x: x0, y: y0, width: cw, height: ch)),
