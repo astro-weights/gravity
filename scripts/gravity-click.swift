@@ -94,7 +94,10 @@ func needAccessibility() {
     // the click posts CGEvents: PostEvent access is the real requirement. macOS 27 moved it from
     // Accessibility (where AXIsProcessTrusted stays false) to System & App Protection Override.
     if CGPreflightPostEventAccess() || AXIsProcessTrusted() { return }
-    fail(3, "clicking needs permission to post mouse events. Open System Settings > Privacy & Security > System & App Protection Override (Accessibility before macOS 27), enable your terminal app, then restart it.")
+    // macOS 27.3 only lists an app there after it asks, so ask (the standard system request; the
+    // user still switches it on). Only reached on the click path, never with --dry-run or --show.
+    _ = CGRequestPostEventAccess()
+    fail(3, "clicking needs permission to post mouse events. macOS was just asked: open System Settings > Privacy & Security > System & App Protection Override (Accessibility before macOS 27), switch your terminal app on, restart it, and run this again.")
 }
 
 if imagePath == nil && !CGPreflightScreenCaptureAccess() {
