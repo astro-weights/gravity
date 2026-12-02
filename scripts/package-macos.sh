@@ -9,10 +9,9 @@ version=$(sed -n 's/^#define GRAVITY_VERSION "\(.*\)"$/\1/p' common/build-info.h
 [ -n "$version" ] || { echo "GRAVITY_VERSION not found in common/build-info.h" >&2; exit 1; }
 name="gravity-${version}-macos-arm64"
 build=build-release
-# `gravity <cmd>` runs libexec/gravity/<bin>. The real binaries stay off PATH, so they never
-# clash with Homebrew's llama.cpp. Command names are set here only.
-cmds=(serve:llama-server cli:llama-cli repack:llama-gravity-repack)
-bins=("${cmds[@]#*:}")
+# bin/gravity (scripts/gravity) runs libexec/gravity/<bin>. The real binaries stay off PATH, so they
+# never clash with Homebrew's llama.cpp. Command names are set in scripts/gravity only.
+bins=(llama-server llama-cli llama-gravity-repack)
 
 # The web UI is built from tools/ui with `npm ci` (pinned by package-lock.json) and embedded in
 # llama-server; never downloaded (LLAMA_USE_PREBUILT_UI=OFF). Without npm the build would quietly
@@ -39,46 +38,16 @@ for b in "${bins[@]}"; do
     fi
 done
 
-# bin/gravity: POSIX sh, finds libexec/gravity next to its real path (Homebrew links bin/gravity).
-{
-    cat <<'SH'
-#!/bin/sh
-# gravity: one command for the gravity binaries in ../libexec/gravity.
-set -eu
-dir=$(dirname "$(/bin/realpath "$0")")/../libexec/gravity
-usage() {
-    echo "usage: gravity <command> [args]"
-    echo
-    echo "commands:"
-SH
-    for c in "${cmds[@]}"; do printf '    echo "  %-8s runs %s with the args"\n' "${c%%:*}" "${c#*:}"; done
-    cat <<'SH'
-    echo "  version  prints the gravity version (also --version)"
-    echo
-    echo "Help for one command: gravity serve --help"
-}
-run() {
-    [ -x "$dir/$1" ] || { echo "gravity: $dir/$1 not found; reinstall gravity" >&2; exit 1; }
-    bin=$1
-    shift
-    exec "$dir/$bin" "$@"
-}
-case "${1-}" in
-SH
-    for c in "${cmds[@]}"; do printf '    %s) shift; run %s "$@" ;;\n' "${c%%:*}" "${c#*:}"; done
-    cat <<'SH'
-    version | --version | -v) run llama-server --version ;;
-    help | --help | -h) usage ;;
-    "") usage >&2; exit 2 ;;
-    *) echo "gravity: unknown command '$1'" >&2; usage >&2; exit 2 ;;
-esac
-SH
-} > "$stage/bin/gravity"
+# bin/gravity, and the `gravity run` catalog beside the binaries (install.sh and the Homebrew
+# formula copy all of libexec/gravity)
+cp scripts/gravity "$stage/bin/gravity"
 chmod 755 "$stage/bin/gravity"
+cp scripts/gravity-catalog.tsv "$stage/libexec/gravity/catalog.tsv"
 for c in version "cli --version"; do
     # shellcheck disable=SC2086
     "$stage/bin/gravity" $c 2>&1 | grep -qF "gravity $version" || { echo "bin/gravity $c does not print gravity $version" >&2; exit 1; }
 done
+"$stage/bin/gravity" run --list | grep '^qwen3.5-9b-terse ' >/dev/null || { echo "bin/gravity run --list does not list the catalog" >&2; exit 1; }
 
 cp LICENSE "$stage/"
 cp licenses/* "$stage/licenses/"
@@ -98,6 +67,8 @@ Changes in this release: CHANGELOG.md in the repo.
     bin/gravity serve -m model.gguf --lora adapter.gguf --eval-mode
     bin/gravity serve -m model.gguf --port 8080    # web UI: http://127.0.0.1:8080
     bin/gravity cli -m model.gguf -p "What is 17 * 23?" -st
+    bin/gravity run --list
+    bin/gravity run qwen3.5-9b-terse -- --port 8080    # downloads 5.7 GB once
 
 bin/gravity is the only command. The llama.cpp binaries it runs
 (llama-server, llama-cli, llama-gravity-repack) are in libexec/gravity,

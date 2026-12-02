@@ -1,0 +1,143 @@
+#!/bin/sh
+# gravity: one command for the gravity binaries in ../libexec/gravity.
+# scripts/package-macos.sh installs this file as bin/gravity; the command names are set only here.
+#
+#   gravity serve ARGS    llama-server ARGS
+#   gravity cli ARGS      llama-cli ARGS
+#   gravity repack ARGS   llama-gravity-repack ARGS
+#   gravity run NAME      fetch NAME's base model and adapter (pinned by sha256) and serve them
+#
+# GRAVITY_CACHE    where `run` keeps downloads (default: ~/Library/Caches/gravity)
+# GRAVITY_CATALOG  the `run` catalog (default: catalog.tsv next to the binaries)
+# HF_ENDPOINT      Hugging Face mirror (default: https://huggingface.co)
+set -eu
+dir=$(dirname "$(/bin/realpath "$0")")/../libexec/gravity
+catalog=${GRAVITY_CATALOG:-$dir/catalog.tsv}
+cache=${GRAVITY_CACHE:-$HOME/Library/Caches/gravity}
+hf=${HF_ENDPOINT:-https://huggingface.co}
+tab=$(printf '\t')
+
+die() {
+    echo "gravity: $*" >&2
+    exit 1
+}
+
+usage() {
+    echo "usage: gravity <command> [args]"
+    echo
+    echo "commands:"
+    echo "  serve    runs llama-server with the args"
+    echo "  cli      runs llama-cli with the args"
+    echo "  repack   runs llama-gravity-repack with the args"
+    echo "  run      gravity run NAME [--eval] [-- llama-server args]: download and serve a"
+    echo "           published adapter on its base model; gravity run --list shows the names"
+    echo "  version  prints the gravity version (also --version)"
+    echo
+    echo "Help for one command: gravity serve --help"
+}
+
+launch() {
+    [ -x "$dir/$1" ] || die "$dir/$1 not found; reinstall gravity"
+    bin=$1
+    shift
+    exec "$dir/$bin" "$@"
+}
+
+gb() {
+    awk -v b="$1" 'BEGIN { if (b >= 1e9) printf "%.1f GB", b / 1e9; else printf "%.1f MB", b / 1e6 }'
+}
+
+# Catalog rows without the header: name base_repo base_commit base_file base_bytes base_sha256
+# adapter_repo adapter_commit adapter_file adapter_bytes adapter_sha256 flags card_url
+rows() {
+    [ -r "$catalog" ] || die "catalog not found: $catalog"
+    tail -n +2 "$catalog"
+}
+
+list() {
+    rows | while IFS=$tab read -r name _ _ _ bb _ _ _ _ ab _ _ card; do
+        printf '%-20s %s base + %s adapter  %s\n' "$name" "$(gb "$bb")" "$(gb "$ab")" "$card"
+    done
+}
+
+# fetch REPO COMMIT FILE BYTES SHA256: print the cached path, downloading it first if needed
+fetch() {
+    out=$cache/$5.gguf
+    part=$out.part
+    if [ -f "$out" ] && [ "$(wc -c <"$out" | tr -d ' ')" = "$4" ]; then
+        echo "$out"
+        return
+    fi
+    mkdir -p "$cache" || die "cannot create $cache (set GRAVITY_CACHE)"
+    url=$hf/$1/resolve/$2/$3
+    have=0
+    [ -f "$part" ] && have=$(wc -c <"$part" | tr -d ' ')
+    if [ "$have" != "$4" ]; then
+        echo "Downloading $3 ($(gb "$4")) from $1" >&2
+        # -C - resumes an interrupted download; no --retry: macOS curl then exits 0 on a 404
+        curl -fL -C - -o "$part" "$url" >&2 || die "download failed: $url (run again to resume)"
+    fi
+    got=$(shasum -a 256 "$part" | cut -d ' ' -f 1)
+    if [ "$got" != "$5" ]; then
+        rm -f "$part"
+        die "$3: sha256 is $got, expected $5; deleted it"
+    fi
+    mv -f "$part" "$out"
+    echo "$out"
+}
+
+run_model() {
+    [ $# -gt 0 ] || { usage >&2; exit 2; }
+    if [ "$1" = --list ]; then
+        list
+        return
+    fi
+    want=$1
+    shift
+    eval_mode=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --eval) eval_mode=1; shift ;;
+            --) shift; break ;;
+            *) echo "gravity run: unknown option '$1' (llama-server args go after --)" >&2; exit 2 ;;
+        esac
+    done
+    row=$(rows | awk -F '\t' -v n="$want" '$1 == n')
+    if [ -z "$row" ]; then
+        echo "gravity run: no model named '$want'. Names:" >&2
+        list >&2
+        exit 2
+    fi
+    IFS=$tab read -r _ br bc bf bb bs ar ac af ab as flags _ <<EOF
+$row
+EOF
+    base=$(fetch "$br" "$bc" "$bf" "$bb" "$bs")
+    adapter=$(fetch "$ar" "$ac" "$af" "$ab" "$as")
+    port=9931
+    prev=
+    for a in "$@"; do
+        [ "$prev" = --port ] && port=$a
+        prev=$a
+    done
+    echo "Model: $bf (sha256 $bs)" >&2
+    if [ -n "$eval_mode" ]; then
+        echo "Adapter: $af (sha256 $as), eval mode: strength 0 until a request sets it" >&2
+    else
+        echo "Adapter: $af (sha256 $as), strength 1" >&2
+    fi
+    echo "Open http://127.0.0.1:$port in a browser, or send OpenAI chat requests there" >&2
+    # shellcheck disable=SC2086 # flags is a list of llama-server options from the catalog
+    launch llama-server -m "$base" --model-sha256 "$bs" --lora "$adapter" --lora-sha256 "$as" \
+        $flags ${eval_mode:+--eval-mode} "$@"
+}
+
+case "${1-}" in
+    serve) shift; launch llama-server "$@" ;;
+    cli) shift; launch llama-cli "$@" ;;
+    repack) shift; launch llama-gravity-repack "$@" ;;
+    run) shift; run_model "$@" ;;
+    version | --version | -v) launch llama-server --version ;;
+    help | --help | -h) usage ;;
+    "") usage >&2; exit 2 ;;
+    *) echo "gravity: unknown command '$1'" >&2; usage >&2; exit 2 ;;
+esac

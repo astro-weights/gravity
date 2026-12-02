@@ -13,6 +13,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package-macos.sh
+      - scripts/gravity
+      - scripts/gravity-catalog.tsv
 
 permissions:
   contents: read
@@ -64,6 +66,11 @@ jobs:
             out=$("$g" ${c:+"$c"} --version 2>&1) || { echo "$out"; echo "::error::gravity $c --version failed"; exit 1; }
             echo "$out"
             grep -qF "gravity $v" <<<"$out" || { echo "::error::gravity $c --version does not print 'gravity $v'"; exit 1; }
+          done
+          list=$("$g" run --list 2>&1) || { echo "$list"; echo "::error::gravity run --list failed"; exit 1; }
+          echo "$list"
+          for m in qwen3.5-9b-terse gemma-4-e4b-terse; do
+            grep -qF "$m" <<<"$list" || { echo "::error::gravity run --list lacks $m"; exit 1; }
           done
           mv build-release.off build-release
           echo "version $v"

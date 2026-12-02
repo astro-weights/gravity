@@ -83,7 +83,7 @@ jobs:
           key: server-models-${{ hashFiles('tools/server/tests/**/*.py') }}
 
   # Advisory while private (GitHub Free has no rulesets for private repos): every commit after the base needs git commit -s.
-  # POSIX sh: the installer runs under `curl ... | sh`, so it must not use bash features.
+  # POSIX sh: installer runs under `curl ... | sh`, wrapper under /bin/sh; no bash features.
   shellcheck:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -92,7 +92,9 @@ jobs:
         with:
           persist-credentials: false
       # Warnings and errors fail; info notes (SC2015 on the intended `[ ] && [ ] || die`) do not.
-      - run: shellcheck -s sh -S warning scripts/install.sh
+      - run: shellcheck -s sh -S warning scripts/install.sh scripts/gravity scripts/test-gravity-run.sh
+      # gravity run, offline: file:// fake HF tree, stub llama-server.
+      - run: sh scripts/test-gravity-run.sh
 
   dco:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
