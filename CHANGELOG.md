@@ -7,6 +7,7 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 ### Added
 
 - `gravity click "INSTRUCTION"` (macOS): asks a running Granite Vision server where to click on a screenshot, shows a red dot, and clicks only after you press Return on the dot (Esc cancels). It runs as `Gravity Click.app`, so Screen Recording and mouse-event permission are listed in System Settings under that name, whichever terminal you use; the first run asks for them and opens System Settings. Release builds are signed with a project certificate (self-signed, no Developer ID), so the permissions stay on across updates. Before clicking it checks the screen under the dot again and cancels if it changed since the screenshot.
+- `gravity click --zoom`: asks the model a second time on a zoomed-in crop around its first answer, for more precise clicks on small targets (about 5 s slower; off by default).
 
 ### Changed
 

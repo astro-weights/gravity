@@ -65,7 +65,7 @@ PY
 
 # stub server: replies with the text in $t/reply, checks each request, logs problems to $t/bad
 cat >"$t/stub.py" <<'PY'
-import http.server, json, sys
+import base64, http.server, json, struct, sys
 d = sys.argv[1]
 PROMPT = 'Find the UI element for this instruction: "the OK button". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.'
 class H(http.server.BaseHTTPRequestHandler):
@@ -81,7 +81,20 @@ class H(http.server.BaseHTTPRequestHandler):
             assert txt == {"type": "text", "text": PROMPT}, txt
         except AssertionError as e:
             open(d + "/bad", "a").write(repr(e) + "\n")
-        out = json.dumps({"choices": [{"message": {"content": open(d + "/reply").read()}}]}).encode()
+        # size of the PNG sent (IHDR), one line per request: the --zoom pass must send full size
+        png = base64.b64decode(img["image_url"]["url"].split(",", 1)[1])
+        open(d + "/sizes", "a").write("%d %d\n" % struct.unpack(">II", png[16:24]))
+        # replies: next line of $t/queue if any (--zoom asks twice), else $t/reply
+        try:
+            q = open(d + "/queue").read().split("\n")
+        except FileNotFoundError:
+            q = [""]
+        if q[0]:
+            text = q[0]
+            open(d + "/queue", "w").write("\n".join(q[1:]))
+        else:
+            text = open(d + "/reply").read()
+        out = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
@@ -195,6 +208,37 @@ ok
 # in the Return handler the check sits between the permission check and the click
 awk '/func screenChanged/ { next } /screenChanged\(\)/ { s = NR } /^        click\(at: point\)/ { c = NR } END { exit !(s && c == s + 1) }' \
     "$here/gravity-click.swift" || fail "stale-dot check not right before click(at:)"
+ok
+
+# --zoom: second pass on a 0.33 crop around the first answer, upscaled to the full size.
+# wide 3024x1964, first [400,400,600,600] -> px (1512, 982); crop 998x648 at (1013, 658)
+zoom() {  # FIRST SECOND KEY WANT
+    printf '%s\n%s\n' "$1" "$2" >"$t/queue"
+    : >"$t/sizes"
+    out=$(gc wide unused --zoom) || fail "--zoom $1 / $2: exit $?"
+    python3 - "$out" "$3" "$4" <<'PY' || fail "--zoom $1 / $2: $3 got $out, want $4"
+import json, sys
+j = json.loads(sys.argv[1])
+v = j
+for k in sys.argv[2].split("."):
+    v = v[k]
+sys.exit(v != json.loads(sys.argv[3]))
+PY
+    [ "$(cat "$t/sizes")" = "3024 1964
+3024 1964" ] || fail "--zoom sent sizes $(cat "$t/sizes")"
+    ok
+}
+zoom '[400, 400, 600, 600]' '[0, 0, 0, 0]' zoom.crop '[1013, 658, 998, 648]'
+zoom '[400, 400, 600, 600]' '[0, 0, 0, 0]' image_px '[1013, 658]'
+zoom '[400, 400, 600, 600]' '[500, 500, 500, 500]' image_px '[1512, 982]'
+zoom '[0, 0, 0, 0]' '[1000, 1000, 1000, 1000]' image_px '[998, 648]'  # crop clamped to the corner
+zoom '[1000, 1000, 1000, 1000]' '[0, 0, 0, 0]' zoom.crop '[2026, 1316, 998, 648]'
+zoom '[400, 400, 600, 600]' 'no box here' image_px '[1512, 982]'  # second pass unparsed: first answer
+zoom '[400, 400, 600, 600]' '[0, 0, 0, 0]' point '[506.5, 329]'
+# without --zoom: one request, "zoom": null
+: >"$t/sizes"
+out=$(gc wide '[400, 400, 600, 600]')
+[ "$(wc -l <"$t/sizes")" -eq 1 ] && python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1])["zoom"] is not None)' "$out" || fail "no --zoom: $out"
 ok
 
 # usage errors: exit 2 (all before any screen or click code)

@@ -28,6 +28,9 @@ let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // Calibration knob: raise it if animated screens cancel too often, lower it if moved windows slip by.
 let STALE_REGION = 48.0
 let STALE_MAX_DIFF = 10.0
+// --zoom (Research a33u): second pass on a ZOOM_FRACTION x ZOOM_FRACTION crop of the screenshot,
+// centred on the first answer, clamped inside it, upscaled back to full size; same prompt.
+let ZOOM_FRACTION = 0.33
 
 /// Model point (0...FRAME) -> pixels of the W x H screenshot. No affine on purpose.
 func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double, Double) {
@@ -89,6 +92,8 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
                    gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
   --dry-run        print the result as one JSON line; no overlay, no click
   --show SECONDS   show the red dot that long, then exit; never clicks
+  --zoom           ask a second time on a zoomed-in crop around the first answer (slower, often
+                   more precise on small targets)
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
   --result FILE    write the exit code to FILE (gravity click sets this)
@@ -107,6 +112,7 @@ var url = "http://127.0.0.1:9931"
 var imagePath: String?
 var scaleOverride: Double?
 var dryRun = false
+var zoom = false
 var showSeconds: Double?
 
 var argv = CommandLine.arguments.dropFirst()
@@ -133,6 +139,7 @@ while let a = argv.popFirst() {
     case "--scale": scaleOverride = number(a)
     case "--show": showSeconds = number(a)
     case "--dry-run": dryRun = true
+    case "--zoom": zoom = true
     default:
         if a.hasPrefix("-") { fail(2, "unknown option '\(a)' (see gravity click --help)") }
         if instruction != nil { fail(2, "one INSTRUCTION only; quote it") }
@@ -191,53 +198,86 @@ let shotImage = CGImageSourceCreateImageAtIndex(src, 0, nil)  // for the stale-d
 if imagePath == nil { try? FileManager.default.removeItem(atPath: shot) }  // the bytes are in memory
 
 // ---- model call ----------------------------------------------------------------------------------
-let body: [String: Any] = [
-    "messages": [["role": "user", "content": [
-        ["type": "image_url", "image_url": ["url": "data:image/png;base64," + png.base64EncodedString()]],
-        ["type": "text", "text": PROMPT.replacingOccurrences(of: "{q}", with: instruction)],
-    ]]],
-    "temperature": 0,
-    "max_tokens": 64,
-]
 let noServer = "no server at \(url); start one with gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf (see docs)"
-guard let endpoint = URL(string: url.hasSuffix("/") ? url + "v1/chat/completions" : url + "/v1/chat/completions"),
-      let payload = try? JSONSerialization.data(withJSONObject: body)
+guard let endpoint = URL(string: url.hasSuffix("/") ? url + "v1/chat/completions" : url + "/v1/chat/completions")
 else { fail(2, "bad --url '\(url)'") }
-var req = URLRequest(url: endpoint, timeoutInterval: 300)
-req.httpMethod = "POST"
-req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-req.httpBody = payload
-
-var respData: Data?
-var respErr: Error?
-var respCode = 0
-let done = DispatchSemaphore(value: 0)
-URLSession.shared.dataTask(with: req) { d, r, e in
-    respData = d; respErr = e; respCode = (r as? HTTPURLResponse)?.statusCode ?? 0
-    done.signal()
-}.resume()
-done.wait()
-if let e = respErr {
-    let code = (e as? URLError)?.code
-    fail(2, code == .cannotConnectToHost || code == .cannotFindHost
-        ? noServer : "request to \(url) failed: \(e.localizedDescription)")
+/// One grounding question about a PNG; returns the reply text.
+func ask(_ image: Data) -> String {
+    let body: [String: Any] = [
+        "messages": [["role": "user", "content": [
+            ["type": "image_url", "image_url": ["url": "data:image/png;base64," + image.base64EncodedString()]],
+            ["type": "text", "text": PROMPT.replacingOccurrences(of: "{q}", with: instruction)],
+        ]]],
+        "temperature": 0,
+        "max_tokens": 64,
+    ]
+    var req = URLRequest(url: endpoint, timeoutInterval: 300)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = try! JSONSerialization.data(withJSONObject: body)
+    var respData: Data?
+    var respErr: Error?
+    var respCode = 0
+    let done = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: req) { d, r, e in
+        respData = d; respErr = e; respCode = (r as? HTTPURLResponse)?.statusCode ?? 0
+        done.signal()
+    }.resume()
+    done.wait()
+    if let e = respErr {
+        let code = (e as? URLError)?.code
+        fail(2, code == .cannotConnectToHost || code == .cannotFindHost
+            ? noServer : "request to \(url) failed: \(e.localizedDescription)")
+    }
+    guard respCode == 200, let rd = respData,
+          let obj = try? JSONSerialization.jsonObject(with: rd) as? [String: Any],
+          let choice = (obj["choices"] as? [[String: Any]])?.first,
+          let reply = (choice["message"] as? [String: Any])?["content"] as? String
+    else { fail(2, "server at \(url) answered HTTP \(respCode) without a chat reply") }
+    return reply
 }
-guard respCode == 200, let rd = respData,
-      let obj = try? JSONSerialization.jsonObject(with: rd) as? [String: Any],
-      let choice = (obj["choices"] as? [[String: Any]])?.first,
-      let reply = (choice["message"] as? [String: Any])?["content"] as? String
-else { fail(2, "server at \(url) answered HTTP \(respCode) without a chat reply") }
+/// Centre (0...FRAME) of the first box [x1, y1, x2, y2] in a reply = its first four numbers.
+func boxCentre(_ reply: String) -> (box: [Double], x: Double, y: Double)? {
+    let n = try! NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
+        .matches(in: reply, range: NSRange(reply.startIndex..., in: reply))
+        .compactMap { Double(String(reply[Range($0.range, in: reply)!])) }
+    return n.count < 4 ? nil : (Array(n[0..<4]), (n[0] + n[2]) / 2, (n[1] + n[3]) / 2)
+}
 
-// first four numbers = box [x1, y1, x2, y2]; click at its centre
-let nums = try! NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
-    .matches(in: reply, range: NSRange(reply.startIndex..., in: reply))
-    .compactMap { Double(String(reply[Range($0.range, in: reply)!])) }
-if nums.count < 4 {
+let reply = ask(png)
+guard let first = boxCentre(reply) else {
     print(reply)
     fail(4, "no box [x1, y1, x2, y2] in the reply above")
 }
-let xm = (nums[0] + nums[2]) / 2, ym = (nums[1] + nums[3]) / 2
-let (ix, iy) = toImagePx(xm, ym, pw, ph)
+let (xm, ym) = (first.x, first.y)
+var (ix, iy) = toImagePx(xm, ym, pw, ph)
+
+// ---- optional second pass on a zoomed crop (Research a33u) -------------------------------------
+var zoomInfo: Any = NSNull()
+if zoom {
+    let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
+    let x0 = min(max((ix - cw / 2).rounded(), 0), pw - cw), y0 = min(max((iy - ch / 2).rounded(), 0), ph - ch)
+    let full = CGImageSourceCreateImageAtIndex(src, 0, nil)
+    let out = NSMutableData()
+    guard let crop = full?.cropping(to: CGRect(x: x0, y: y0, width: cw, height: ch)),
+          let ctx = CGContext(data: nil, width: Int(pw), height: Int(ph), bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+          let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)
+    else { fail(2, "cannot make the zoomed image") }
+    ctx.interpolationQuality = .high  // Research used LANCZOS; CoreGraphics high quality is the nearest
+    ctx.draw(crop, in: CGRect(x: 0, y: 0, width: pw, height: ph))
+    CGImageDestinationAddImage(dst, ctx.makeImage()!, nil)
+    guard CGImageDestinationFinalize(dst) else { fail(2, "cannot make the zoomed image") }
+    let reply2 = ask(out as Data)
+    var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]
+    // no box on the second pass: keep the first answer
+    if let z = boxCentre(reply2) {
+        ix = min(max(x0 + z.x / FRAME * cw, 0), pw - 1)
+        iy = min(max(y0 + z.y / FRAME * ch, 0), ph - 1)
+        info["model"] = [z.x, z.y]
+    }
+    zoomInfo = info
+}
 
 // ---- pixels -> points ----------------------------------------------------------------------------
 // primary display (screens[0], origin of the CGEvent space), not NSScreen.main (the focused one)
@@ -247,7 +287,7 @@ let point = CGPoint(x: ix / scale, y: iy / scale)
 
 if dryRun {
     let out: [String: Any] = [
-        "reply": reply, "box": Array(nums[0..<4]), "model": [xm, ym], "image_px": [ix, iy],
+        "reply": reply, "box": first.box, "model": [xm, ym], "image_px": [ix, iy], "zoom": zoomInfo,
         "image_size": [pw, ph], "scale": scale, "point": [point.x, point.y],
     ]
     let j = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
