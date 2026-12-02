@@ -53,13 +53,14 @@ ok
 # gray PNGs of the three shapes
 python3 - "$t" <<'PY'
 import struct, sys, zlib
-def png(path, w, h):
+def png(path, w, h, white_rows=0):
     chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
-    raw = (b"\0" + b"\x80" * w) * h
+    raw = (b"\0" + b"\xff" * w) * white_rows + (b"\0" + b"\x80" * w) * (h - white_rows)
     open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
                            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 d = sys.argv[1]
 png(d + "/wide.png", 3024, 1964); png(d + "/tall.png", 1000, 2000); png(d + "/square.png", 1000, 1000)
+png(d + "/speck.png", 1000, 1000, 1); png(d + "/half.png", 1000, 1000, 500)  # stale-dot fixtures
 PY
 
 # stub server: replies with the text in $t/reply, checks each request, logs problems to $t/bad
@@ -179,6 +180,21 @@ rc=0
 ok
 "$bin" --result "$t/rc2" --bogus >/dev/null 2>&1 || :
 [ "$(cat "$t/rc2")" = 2 ] || fail "--result 2"
+ok
+
+# stale-dot check: the comparison the Return handler runs before it clicks
+"$bin" --compare "$t/square.png" "$t/square.png" | grep -q '"same": true' || fail "--compare same"
+ok
+"$bin" --compare "$t/square.png" "$t/speck.png" | grep -q '"same": true' || fail "--compare one changed row"
+ok
+rc=0
+"$bin" --compare "$t/square.png" "$t/half.png" | grep -q '"same": false' || fail "--compare half white"
+"$bin" --compare "$t/square.png" "$t/half.png" >/dev/null || rc=$?
+[ "$rc" = 1 ] || fail "--compare changed: rc $rc"
+ok
+# in the Return handler the check sits between the permission check and the click
+awk '/func screenChanged/ { next } /screenChanged\(\)/ { s = NR } /^        click\(at: point\)/ { c = NR } END { exit !(s && c == s + 1) }' \
+    "$here/gravity-click.swift" || fail "stale-dot check not right before click(at:)"
 ok
 
 # usage errors: exit 2 (all before any screen or click code)
