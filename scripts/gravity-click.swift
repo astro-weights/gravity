@@ -56,6 +56,46 @@ func meanDiff(_ a: CGImage, _ b: CGImage) -> Double {
     for i in 0..<ga.count where i % 4 != 3 { sum += abs(Int(ga[i]) - Int(gb[i])) }
     return Double(sum) / Double(n * n * 3)
 }
+/// Pillow's Image.resize((ow, oh), LANCZOS) for 8-bit RGB, ported from Pillow's Resample.c: per axis,
+/// weights sinc(t)·sinc(t/3) for -3 <= t < 3 around centre (i + 0.5)·in/out, normalised, rounded to
+/// 22-bit fixed point; horizontal pass clipped to 0...255, then vertical pass. Bit-equal on purpose:
+/// the --zoom gain was measured with PIL, and the model answers differently on other resamplers.
+func pilLanczos(_ p: [UInt8], _ w: Int, _ h: Int, _ ow: Int, _ oh: Int) -> [UInt8] {
+    let bits = 22
+    func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(x * Double.pi) / (x * Double.pi) }
+    func coeffs(_ n: Int, _ on: Int) -> [(lo: Int, k: [Int])] {
+        let scale = Double(n) / Double(on), fs = max(scale, 1), support = 3 * fs, ss = 1 / fs
+        return (0..<on).map { i in
+            let c = (Double(i) + 0.5) * scale
+            let lo = max(Int(c - support + 0.5), 0), hi = min(Int(c + support + 0.5), n)
+            var ws = (lo..<hi).map { x -> Double in
+                let t = (Double(x) - c + 0.5) * ss
+                return -3 <= t && t < 3 ? sinc(t) * sinc(t / 3) : 0
+            }
+            let sum = ws.reduce(0, +)
+            if sum != 0 { ws = ws.map { $0 / sum } }
+            return (lo, ws.map { Int($0 < 0 ? -0.5 + $0 * Double(1 << bits) : 0.5 + $0 * Double(1 << bits)) })
+        }
+    }
+    func clip8(_ v: Int) -> UInt8 { v <= 0 ? 0 : v >= 1 << (bits + 8) ? 255 : UInt8(v >> bits) }
+    let half = 1 << (bits - 1), cx = coeffs(w, ow), cy = coeffs(h, oh)
+    var tmp = [UInt8](repeating: 0, count: ow * h * 3), out = [UInt8](repeating: 0, count: ow * oh * 3)
+    p.withUnsafeBufferPointer { p in tmp.withUnsafeMutableBufferPointer { tmp in
+        for y in 0..<h { for (x, c) in cx.enumerated() { for ch in 0..<3 {
+            var s = half
+            for (j, k) in c.k.enumerated() { s += Int(p[(y * w + c.lo + j) * 3 + ch]) * k }
+            tmp[(y * ow + x) * 3 + ch] = clip8(s)
+        } } }
+    } }
+    tmp.withUnsafeBufferPointer { tmp in out.withUnsafeMutableBufferPointer { out in
+        for (y, c) in cy.enumerated() { for x in 0..<ow { for ch in 0..<3 {
+            var s = half
+            for (j, k) in c.k.enumerated() { s += Int(tmp[((c.lo + j) * ow + x) * 3 + ch]) * k }
+            out[(y * ow + x) * 3 + ch] = clip8(s)
+        } } }
+    } }
+    return out
+}
 func loadImage(_ path: String) -> CGImage? {
     guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
     return CGImageSourceCreateImageAtIndex(s, 0, nil)
@@ -262,17 +302,43 @@ if zoom {
         ? (ix, iy) : (min(max(xm / FRAME * pw, 0), pw - 1), min(max(ym / FRAME * ph, 0), ph - 1))
     let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
     let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
-    let full = CGImageSourceCreateImageAtIndex(src, 0, nil)
+    // pixels as stored: drawn into a context of the image's own RGB colour space, so no colour matching
+    // (PIL ignores colour profiles too); alpha dropped like PIL's convert("RGB")
+    let W = Int(pw), H = Int(ph), cwi = Int(cw), chi = Int(ch), x0i = Int(x0), y0i = Int(y0)
+    guard let full = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail(2, "cannot make the zoomed image") }
+    let cs = full.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    // alpha: reread the same pixel bytes as "skip alpha", so drawing does not blend them onto black
+    var opaque = full
+    let alpha: [CGImageAlphaInfo] = [.last, .first, .premultipliedLast, .premultipliedFirst]
+    if alpha.contains(full.alphaInfo), full.colorSpace?.model == .rgb, full.bitsPerComponent == 8, let prov = full.dataProvider {
+        let skip: CGImageAlphaInfo = [.last, .premultipliedLast].contains(full.alphaInfo) ? .noneSkipLast : .noneSkipFirst
+        let info = full.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue | skip.rawValue
+        opaque = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: full.bitsPerPixel,
+                         bytesPerRow: full.bytesPerRow, space: cs, bitmapInfo: CGBitmapInfo(rawValue: info),
+                         provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent) ?? full
+    }
+    var rgbx = [UInt8](repeating: 0, count: W * H * 4)
+    rgbx.withUnsafeMutableBytes { buf in
+        let ctx = CGContext(data: buf.baseAddress, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(opaque, in: CGRect(x: 0, y: 0, width: W, height: H))
+    }
+    var crop = [UInt8](repeating: 0, count: cwi * chi * 3)
+    for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
+        crop[(y * cwi + x) * 3 + c] = rgbx[((y0i + y) * W + x0i + x) * 4 + c]
+    } } }
+    let big = pilLanczos(crop, cwi, chi, W, H)
     let out = NSMutableData()
-    guard let crop = full?.cropping(to: CGRect(x: x0, y: y0, width: cw, height: ch)),
-          let ctx = CGContext(data: nil, width: Int(pw), height: Int(ph), bitsPerComponent: 8, bytesPerRow: 0,
-                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+    guard let prov = CGDataProvider(data: Data(big) as CFData),
+          let img = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: W * 3, space: cs,
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: prov,
+                            decode: nil, shouldInterpolate: false, intent: .defaultIntent),
           let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)
     else { fail(2, "cannot make the zoomed image") }
-    ctx.interpolationQuality = .high  // Research used LANCZOS; CoreGraphics high quality is the nearest
-    ctx.draw(crop, in: CGRect(x: 0, y: 0, width: pw, height: ph))
-    CGImageDestinationAddImage(dst, ctx.makeImage()!, nil)
+    CGImageDestinationAddImage(dst, img, nil)
     guard CGImageDestinationFinalize(dst) else { fail(2, "cannot make the zoomed image") }
+    // GRAVITY_CLICK_ZOOM_DUMP=FILE keeps the pass-2 PNG (direct runs only), to diff against PIL
+    if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { out.write(toFile: f, atomically: true) }
     let reply2 = ask(out as Data)
     var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]
     // no box on the second pass: keep the first answer

@@ -243,6 +243,41 @@ printf '%s\n%s\n' '[450, 850, 550, 950]' '[0, 0, 0, 0]' >"$t/queue"
 out=$(GRAVITY_CLICK_ZOOM_TALL169=1 gc tall unused --zoom)
 python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1])["zoom"]["crop"] != [335, 1270, 330, 660])' "$out" || fail "GRAVITY_CLICK_ZOOM_TALL169=1: $out"
 ok
+# --zoom upscale is bit-equal to PIL crop(rect).resize((W, H), LANCZOS) (Research's reference).
+# Needs Pillow; skipped without it. Noise images, wide and tall, plus one with alpha.
+if python3 -c 'import PIL' 2>/dev/null; then
+    # noisep: Display P3 profile like real screenshots (pixels must pass through unconverted)
+    for spec in "noisew 1200 780 RGB [400,400,600,600]" "noiset 600 1100 RGB [100,850,300,950]" "noisea 900 700 RGBA [0,0,10,10]" "noisep 3024 1964 RGBA [400,400,600,600]"; do
+        set -- $spec
+        python3 - "$t/$1.png" "$2" "$3" "$4" <<'PY'
+import random, sys
+from PIL import Image
+f, w, h, mode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+r = random.Random(f)
+im = Image.frombytes(mode, (w, h), r.randbytes(w * h * len(mode)))
+icc = "/System/Library/ColorSync/Profiles/Display P3.icc"
+im.save(f, icc_profile=open(icc, "rb").read()) if f.endswith("noisep.png") else im.save(f)
+PY
+        printf '%s\n%s\n' "$5" '[0, 0, 0, 0]' >"$t/queue"
+        out=$(GRAVITY_CLICK_ZOOM_DUMP="$t/$1.z.png" gc "$1" unused --zoom) || fail "--zoom $1"
+        python3 - "$t/$1.png" "$t/$1.z.png" "$out" <<'PY' || fail "--zoom $1 not bit-equal to PIL LANCZOS"
+import json, sys
+from PIL import Image
+src, dump, out = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+x0, y0, cw, ch = (int(v) for v in out["zoom"]["crop"])
+im = Image.open(src).convert("RGB")
+ref = im.crop((x0, y0, x0 + cw, y0 + ch)).resize(im.size, Image.LANCZOS)
+got = Image.open(dump).convert("RGB")
+d = max(abs(a - b) for a, b in zip(ref.tobytes(), got.tobytes()))
+print(f"{src.rsplit('/', 1)[1]}: max diff {d}", file=sys.stderr)
+sys.exit(got.size != ref.size or d != 0)
+PY
+        ok
+    done
+else
+    echo "Pillow missing: --zoom LANCZOS bit-equality check skipped"
+fi
+
 # without --zoom: one request, "zoom": null
 : >"$t/sizes"
 out=$(gc wide '[400, 400, 600, 600]')
