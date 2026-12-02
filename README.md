@@ -71,10 +71,38 @@ The tarball has a build attestation from this repository's release workflow. To 
 gh attestation verify gravity-0.1.2-macos-arm64.tar.gz -R astro-weights/gravity
 ```
 
+## Quickstart
+
+Run any GGUF model. Always pass `--port`: without it, gravity 0.1.2 listens on 9931.
+
+```bash
+llama-server -m MODEL.gguf -ngl 99 --port 8080
+```
+
+The server speaks the OpenAI chat API:
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "What is 17 * 23?"}], "max_tokens": 1024}'
+```
+
+The prebuilt macOS package has no web UI (`http://127.0.0.1:8080/` answers 404).
+
+Or download a model from Hugging Face and serve it in one step, or ask one question in the terminal:
+
+```bash
+llama-server -hf ggml-org/gemma-3-270m-GGUF -ngl 99 --port 8080
+llama-cli -m MODEL.gguf -ngl 99 -p "What is 17 * 23?" -st
+```
+
+To run a model with an adapter, pin both files and switch the adapter per request. The [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/) walks through it with [glitch401/qwen3.5-9B-terse](https://huggingface.co/glitch401/qwen3.5-9B-terse), hashes included.
+
 ## Docs
 
 Full documentation: <https://astro-weights.dev/gravity/docs/>
 
+- [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/)
 - [Install on a Mac](https://astro-weights.dev/gravity/docs/how-to/install/)
 - [Build from source](https://astro-weights.dev/gravity/docs/how-to/build/)
 - [Evaluate an adapter](https://astro-weights.dev/gravity/docs/how-to/evaluate-adapter/) with astro-weights
