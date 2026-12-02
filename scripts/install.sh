@@ -4,8 +4,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/astro-weights/gravity/main/scripts/install.sh | sh
 #
 # GRAVITY_VERSION  release to install (default: the version below)
-# GRAVITY_PREFIX   install prefix (default: $HOME/.local). Binaries go to $GRAVITY_PREFIX/bin,
+# GRAVITY_PREFIX   install prefix (default: $HOME/.local). The `gravity` command goes to
+#                  $GRAVITY_PREFIX/bin, the binaries it runs to $GRAVITY_PREFIX/libexec/gravity,
 #                  LICENSE, licenses/ and README.md to $GRAVITY_PREFIX/share/gravity.
+#
+# Since 0.1.4 only `gravity` goes on PATH. llama-server, llama-cli and llama-gravity-repack left in
+# $GRAVITY_PREFIX/bin by 0.1.0-0.1.3 are removed; a llama-server or llama-cli there that is not
+# gravity's (no gravity version) is kept.
 #
 # Never uses sudo. Safe to run again: it replaces the installed files.
 # Everything runs inside main, so a download cut off halfway runs nothing.
@@ -17,7 +22,7 @@ die() {
 }
 
 main() {
-    version=${GRAVITY_VERSION:-0.1.3}
+    version=${GRAVITY_VERSION:-0.1.4}
     prefix=${GRAVITY_PREFIX:-$HOME/.local}
     name="gravity-$version-macos-arm64"
     url="https://github.com/astro-weights/gravity/releases/download/gravity-v$version/$name.tar.gz"
@@ -47,28 +52,40 @@ Build from source instead: https://github.com/astro-weights/gravity"
 
     tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
     src="$tmp/$name"
-    [ -x "$src/bin/llama-server" ] || die "unexpected tarball layout: no bin/llama-server"
+    [ -x "$src/bin/gravity" ] && [ -x "$src/libexec/gravity/llama-server" ] ||
+        die "unexpected tarball layout: no bin/gravity (this script installs 0.1.4 and later)"
 
-    mkdir -p "$prefix/bin" "$prefix/share" || die "cannot create $prefix/bin (set GRAVITY_PREFIX to a folder you own)"
-    for f in "$src"/bin/*; do
-        b=$(basename "$f")
+    mkdir -p "$prefix/bin" "$prefix/libexec/gravity" "$prefix/share" ||
+        die "cannot create $prefix/bin (set GRAVITY_PREFIX to a folder you own)"
+    for f in "$src"/libexec/gravity/* "$src/bin/gravity"; do
+        d=$prefix/${f#"$src"/}
         # copy then rename: overwriting a running or signed binary in place can make macOS kill it
-        cp "$f" "$prefix/bin/.$b.new"
-        mv -f "$prefix/bin/.$b.new" "$prefix/bin/$b"
+        cp "$f" "$(dirname "$d")/.$(basename "$d").new"
+        mv -f "$(dirname "$d")/.$(basename "$d").new" "$d"
     done
     rm -rf "$prefix/share/gravity"
     mkdir "$prefix/share/gravity"
     cp -R "$src/LICENSE" "$src/licenses" "$src/README.md" "$prefix/share/gravity/"
 
-    line=$("$prefix/bin/llama-server" --version 2>&1 | grep '^gravity ') ||
-        die "installed llama-server does not report a gravity version"
-    echo "Installed $line to $prefix/bin: $(cd "$src/bin" && echo *)"
+    line=$("$prefix/bin/gravity" --version 2>&1 | grep '^gravity ') ||
+        die "installed gravity does not report a gravity version"
+    echo "Installed $line: $prefix/bin/gravity (serve, cli, repack)"
+
+    # 0.1.0-0.1.3 put the llama.cpp binaries themselves in bin
+    for b in llama-server llama-cli llama-gravity-repack; do
+        old=$prefix/bin/$b
+        [ -e "$old" ] || continue
+        if [ "$b" = llama-gravity-repack ] || "$old" --version 2>&1 | grep -q '^gravity '; then
+            rm -f "$old"
+            echo "Removed $old (from an earlier gravity; now: gravity serve, gravity cli, gravity repack)"
+        fi
+    done
 
     case ":$PATH:" in
         *":$prefix/bin:"*)
-            found=$(command -v llama-server || true)
-            if [ "$found" != "$prefix/bin/llama-server" ]; then
-                echo "Note: llama-server on your PATH is $found, not gravity's. Put $prefix/bin earlier in PATH."
+            found=$(command -v gravity || true)
+            if [ "$found" != "$prefix/bin/gravity" ]; then
+                echo "Note: gravity on your PATH is $found, not this one. Put $prefix/bin earlier in PATH."
             fi
             ;;
         *)
