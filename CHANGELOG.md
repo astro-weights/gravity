@@ -4,6 +4,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+### Changed
+
+- `gravity run` on Linux keeps downloads in `$XDG_CACHE_HOME/gravity` (default `~/.cache/gravity`); macOS keeps `~/Library/Caches/gravity`. It checks sha256 with `sha256sum` when `shasum` is missing.
+
 ## [0.1.5] - 2026-12-01
 
 Tag `gravity-v0.1.5`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.4. Only the macOS package changes.
