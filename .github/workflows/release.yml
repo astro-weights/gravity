@@ -91,6 +91,29 @@ jobs:
           done
           mv build-release.off build-release
           echo "version $v"
+      # One real `gravity run` on Linux (hosted macOS has no usable Metal): download base + adapter
+      # (5.0 GB, sha256-checked), load on CPU, answer one request. Catches what --version and --list cannot.
+      - name: gravity run, real download and request (Linux)
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          g=$(echo "$RUNNER_TEMP"/unpack/gravity-*/bin/gravity)
+          log="$RUNNER_TEMP/gravity-run.log"
+          GRAVITY_CACHE="$RUNNER_TEMP/gc" "$g" run gemma-4-e4b-terse -- --port 18999 -t 4 >"$log" 2>&1 &
+          pid=$!
+          up=
+          for _ in $(seq 180); do  # 15 min: download + load
+            curl -fs http://127.0.0.1:18999/health >/dev/null && { up=1; break; }
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 5
+          done
+          [ -n "$up" ] || { tail -n 40 "$log"; echo "::error::gravity run never answered /health"; exit 1; }
+          out=$(curl -fsS http://127.0.0.1:18999/v1/chat/completions -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"Say hi."}],"max_tokens":8}') || { tail -n 40 "$log"; echo "::error::chat request failed"; exit 1; }
+          echo "$out"
+          grep -q '"choices"' <<<"$out" || { echo "::error::chat reply has no choices"; exit 1; }
+          kill "$pid"
+          head -n 8 "$log"
+          rm -rf "$RUNNER_TEMP/gc"
       # SLSA build provenance: `gh attestation verify <tarball> -R astro-weights/gravity`.
       - if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
