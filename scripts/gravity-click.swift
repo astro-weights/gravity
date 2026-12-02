@@ -23,6 +23,11 @@ import Foundation
 let FRAME = 1000.0  // the model answers in 0...FRAME, x first
 let PROMPT = "Find the UI element for this instruction: \"{q}\". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box."
 let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
+// stale-dot check: before clicking, this many points around the dot are captured again and compared
+// with the screenshot the model saw; a mean RGB difference (0-255) above STALE_MAX_DIFF cancels.
+// Calibration knob: raise it if animated screens cancel too often, lower it if moved windows slip by.
+let STALE_REGION = 48.0
+let STALE_MAX_DIFF = 10.0
 
 /// Model point (0...FRAME) -> pixels of the W x H screenshot. No affine on purpose.
 func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double, Double) {
@@ -30,6 +35,27 @@ func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double,
     // tall169: constant chosen post-hoc on base outputs (Research VG0)
     let y = H > W ? ym / FRAME * W * 16 / 9 : ym / FRAME * H
     return (min(max(x, 0), W - 1), min(max(y, 0), H - 1))
+}
+
+/// Mean absolute RGB difference (0-255) of two images, both drawn into one 32 x 32 grid.
+func meanDiff(_ a: CGImage, _ b: CGImage) -> Double {
+    let n = 32
+    func grid(_ i: CGImage) -> [UInt8] {
+        var buf = [UInt8](repeating: 0, count: n * n * 4)
+        let ctx = CGContext(data: &buf, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(i, in: CGRect(x: 0, y: 0, width: n, height: n))
+        return buf
+    }
+    let ga = grid(a), gb = grid(b)
+    var sum = 0
+    for i in 0..<ga.count where i % 4 != 3 { sum += abs(Int(ga[i]) - Int(gb[i])) }
+    return Double(sum) / Double(n * n * 3)
+}
+func loadImage(_ path: String) -> CGImage? {
+    guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(s, 0, nil)
 }
 
 // ---- plumbing ------------------------------------------------------------------------------------
@@ -66,6 +92,8 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
   --result FILE    write the exit code to FILE (gravity click sets this)
+  --compare A.png B.png
+                   print the stale-dot difference of two images; exit 0 same, 1 changed (tests)
   --help           this text
 
 Permissions belong to "Gravity Click" in System Settings > Privacy & Security, not to your
@@ -96,6 +124,12 @@ while let a = argv.popFirst() {
     case "--url": url = value(a)
     case "--image": imagePath = value(a)
     case "--result": resultPath = value(a)
+    case "--compare":
+        let pa = value(a), pb = value(a)
+        guard let ia = loadImage(pa), let ib = loadImage(pb) else { fail(2, "cannot read \(pa) or \(pb)") }
+        let d = meanDiff(ia, ib)
+        print(String(format: "{\"diff\": %.2f, \"same\": %@}", d, d > STALE_MAX_DIFF ? "false" : "true"))
+        finish(d > STALE_MAX_DIFF ? 1 : 0)
     case "--scale": scaleOverride = number(a)
     case "--show": showSeconds = number(a)
     case "--dry-run": dryRun = true
@@ -153,6 +187,7 @@ guard let png = FileManager.default.contents(atPath: shot),
       let pw = props[kCGImagePropertyPixelWidth] as? Double,
       let ph = props[kCGImagePropertyPixelHeight] as? Double, pw > 0, ph > 0
 else { fail(2, "cannot read a PNG from \(shot)") }
+let shotImage = CGImageSourceCreateImageAtIndex(src, 0, nil)  // for the stale-dot check
 if imagePath == nil { try? FileManager.default.removeItem(atPath: shot) }  // the bytes are in memory
 
 // ---- model call ----------------------------------------------------------------------------------
@@ -276,6 +311,28 @@ if let secs = showSeconds {
     finish(0)
 }
 
+// ---- stale-dot check ------------------------------------------------------------------------------
+/// Return can come a minute after the screenshot. Capture the area under the dot again (overlay
+/// already hidden) and compare it with the same area of the screenshot the model saw. Any doubt
+/// (capture fails) counts as changed: nothing is clicked.
+func screenChanged() -> String? {
+    usleep(150_000)  // let the window server drop the overlay
+    let r = CGRect(x: point.x - STALE_REGION / 2, y: point.y - STALE_REGION / 2, width: STALE_REGION, height: STALE_REGION)
+        .intersection(CGRect(origin: .zero, size: screenFrame.size)).integral
+    let f = NSTemporaryDirectory() + "gravity-click-\(getpid())-check.png"
+    defer { try? FileManager.default.removeItem(atPath: f) }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    p.arguments = ["-x", "-R", "\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))", "-t", "png", f]
+    guard (try? p.run()) != nil else { return "cannot check the screen again" }
+    p.waitUntilExit()
+    let then = shotImage?.cropping(to: CGRect(x: r.minX * scale, y: r.minY * scale,
+                                              width: r.width * scale, height: r.height * scale))
+    guard p.terminationStatus == 0, let now = loadImage(f), let then else { return "cannot check the screen again" }
+    let d = meanDiff(then, now)
+    return d > STALE_MAX_DIFF ? String(format: "the screen under the dot changed since the screenshot (difference %.1f)", d) : nil
+}
+
 // ---- the click: reached only from the Return handler below ---------------------------------------
 func click(at p: CGPoint) {
     let src = CGEventSource(stateID: .hidSystemState)
@@ -301,6 +358,7 @@ NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in
         win.orderOut(nil)
         if wrapperGone() { finish(1) }
         if !hasPostAccess() { fail(3, "permission to post mouse events is gone; nothing was clicked") }
+        if let why = screenChanged() { print("\(why); nothing clicked"); finish(1) }
         click(at: point)
         finish(0)
     }
