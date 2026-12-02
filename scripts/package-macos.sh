@@ -38,11 +38,9 @@ for b in "${bins[@]}"; do
     fi
 done
 
-# gravity click: a Swift helper, system frameworks only
-swiftc -O -target arm64-apple-macos13.3 scripts/gravity-click.swift -o "$stage/libexec/gravity/gravity-click"
-if otool -L "$stage/libexec/gravity/gravity-click" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
-    echo "gravity-click links a non-system library (listed above)" >&2; exit 1
-fi
+# gravity click: "Gravity Click.app", a Swift app (system frameworks only, ad-hoc signed; checked
+# by the script). Its own app identity is what makes macOS list the permissions under that name.
+scripts/build-gravity-click-app.sh "$stage/libexec/gravity" "$version"
 
 # bin/gravity, and the `gravity run` catalog beside the binaries (install.sh and the Homebrew
 # formula copy all of libexec/gravity)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>dev.astro-weights.gravity.click</string>
+    <key>CFBundleName</key><string>Gravity Click</string>
+    <key>CFBundleDisplayName</key><string>Gravity Click</string>
+    <key>CFBundleExecutable</key><string>gravity-click</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMinimumSystemVersion</key><string>13.3</string>
+    <key>NSHumanReadableCopyright</key><string>MIT licence, gravity</string>
+</dict>
+</plist>
