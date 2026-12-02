@@ -25,7 +25,7 @@ Based on llama.cpp v1.0.0, see [UPSTREAM.md](UPSTREAM.md). Upstream README: [REA
 
 ## Download
 
-Release [gravity-v0.1.4](https://github.com/astro-weights/gravity/releases/tag/gravity-v0.1.4) has one prebuilt package, for macOS on Apple silicon (arm64). On other platforms, build from source (see the docs below).
+Release [gravity-v0.1.5](https://github.com/astro-weights/gravity/releases/tag/gravity-v0.1.5) has one prebuilt package, for macOS on Apple silicon (arm64). On other platforms, build from source (see the docs below).
 
 With [Homebrew](https://brew.sh/), install it from the astro-weights tap:
 
@@ -42,42 +42,50 @@ curl -fsSL https://raw.githubusercontent.com/astro-weights/gravity/main/scripts/
 To install by hand instead, download the tarball and its checksum file into one folder, then check the tarball against the checksum:
 
 ```bash
-curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.4/gravity-0.1.4-macos-arm64.tar.gz
-curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.4/gravity-0.1.4-macos-arm64.tar.gz.sha256
-shasum -a 256 -c gravity-0.1.4-macos-arm64.tar.gz.sha256
+curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.5/gravity-0.1.5-macos-arm64.tar.gz
+curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.5/gravity-0.1.5-macos-arm64.tar.gz.sha256
+shasum -a 256 -c gravity-0.1.5-macos-arm64.tar.gz.sha256
 ```
 
-A match prints `gravity-0.1.4-macos-arm64.tar.gz: OK`. The expected sha256 is `402056f6934c5aa987aa5cf1b36890069a6b1ea82072af654f6946eacb1c174e`.
+A match prints `gravity-0.1.5-macos-arm64.tar.gz: OK`. The expected sha256 is `b38ff0a954c93b80f726ee7f3490eb65afe1465a1967cb6002fe077dec05eca5`.
 
 Unpack it and check the server's options:
 
 ```bash
-tar -xzf gravity-0.1.4-macos-arm64.tar.gz
-cd gravity-0.1.4-macos-arm64
+tar -xzf gravity-0.1.5-macos-arm64.tar.gz
+cd gravity-0.1.5-macos-arm64
 bin/gravity serve --help
 ```
 
 The build is unsigned and not notarized. Files fetched with `curl` run as they are. A file downloaded in a browser gets macOS's quarantine flag, and Gatekeeper blocks the binaries until you clear it. Run this in the folder that holds the unpacked directory:
 
 ```bash
-xattr -dr com.apple.quarantine gravity-0.1.4-macos-arm64
+xattr -dr com.apple.quarantine gravity-0.1.5-macos-arm64
 ```
 
 The tarball has a build attestation from this repository's release workflow. To check it, install the [GitHub CLI](https://cli.github.com/) and run:
 
 ```bash
-gh attestation verify gravity-0.1.4-macos-arm64.tar.gz -R astro-weights/gravity
+gh attestation verify gravity-0.1.5-macos-arm64.tar.gz -R astro-weights/gravity
 ```
 
 ## Quickstart
 
-Run any GGUF model. `gravity serve` passes its arguments to `llama-server`, and `gravity cli` to `llama-cli`. Always pass `--port`: without it, gravity listens on 9931.
+Run one of our published adapters on its base model:
+
+```bash
+gravity run qwen3.5-9b-terse -- --port 8080
+```
+
+`gravity run` downloads the base model and the adapter from Hugging Face at fixed commits, checks each file's sha256 before using it, and serves them with the adapter on at strength 1. `gravity run --list` shows the names: `qwen3.5-9b-terse` (5.7 GB base model + 0.3 MB adapter) and `gemma-4-e4b-terse` (5.0 GB + 0.4 MB), each with its model card. Read the card before you rely on an adapter. Downloads stay in `~/Library/Caches/gravity` (`GRAVITY_CACHE` sets another folder), and an interrupted download resumes. `--eval` starts eval mode instead: strength 0 until a request sets `lora`, and a receipt on every answer. Arguments after `--` go to `llama-server`. `gravity run` is in the macOS package since 0.1.5.
+
+Or run any GGUF model. `gravity serve` passes its arguments to `llama-server`, and `gravity cli` to `llama-cli`.
 
 ```bash
 gravity serve -m MODEL.gguf -ngl 99 --port 8080
 ```
 
-The server speaks the OpenAI chat API:
+Always pass `--port`: without it, gravity listens on 9931. Either server speaks the OpenAI chat API:
 
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \
@@ -94,7 +102,7 @@ gravity serve -hf ggml-org/gemma-3-270m-GGUF -ngl 99 --port 8080
 gravity cli -m MODEL.gguf -ngl 99 -p "What is 17 * 23?" -st
 ```
 
-To run a model with an adapter, pin both files and switch the adapter per request. The [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/) walks through it with [glitch401/qwen3.5-9B-terse](https://huggingface.co/glitch401/qwen3.5-9B-terse), hashes included.
+To pin the files by hand and switch the adapter per request, see the [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/). It walks through it with [glitch401/qwen3.5-9B-terse](https://huggingface.co/glitch401/qwen3.5-9B-terse), hashes included.
 
 ## Docs
 
