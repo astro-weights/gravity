@@ -11,11 +11,19 @@ name="gravity-${version}-macos-arm64"
 build=build-release
 bins=(llama-server llama-cli llama-gravity-repack)
 
-# Same flags as .github/workflows/macos.yml, plus static libs and a vendored TLS library.
+# The web UI is built from tools/ui with `npm ci` (pinned by package-lock.json) and embedded in
+# llama-server; never downloaded (LLAMA_USE_PREBUILT_UI=OFF). Without npm the build would quietly
+# embed nothing, so npm is required.
+command -v npm >/dev/null || { echo "npm not found: the web UI is built from tools/ui with npm" >&2; exit 1; }
+
+# Same flags as .github/workflows/macos.yml, plus static libs, a vendored TLS library and the web UI.
 cmake -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
     -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_RPC=ON -DLLAMA_USE_PREBUILT_UI=OFF \
+    -DLLAMA_BUILD_UI=ON \
     -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
 cmake --build "$build" --config Release -j "$(sysctl -n hw.ncpu)" --target "${bins[@]}"
+# 0.1.2 shipped with 'UI: embedded 0 assets': fail instead
+grep -q '^#define LLAMA_UI_HAS_ASSETS 1' "$build/tools/ui/ui.h" || { echo "web UI not embedded ($build/tools/ui/ui.h)" >&2; exit 1; }
 
 stage="dist/$name"
 rm -rf "$stage" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256"
@@ -45,6 +53,7 @@ Changes in this release: CHANGELOG.md in the repo.
 
     bin/llama-server --version
     bin/llama-server -m model.gguf --lora adapter.gguf --eval-mode
+    bin/llama-server -m model.gguf --port 8080    # web UI: http://127.0.0.1:8080
 
 Needs macOS 13.3 or later on an Apple Silicon Mac. If macOS blocks the
 binaries because they are not notarized, run once:

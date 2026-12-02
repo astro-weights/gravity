@@ -4,6 +4,14 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-01
+
+Tag `gravity-v0.1.3`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.2. Only the macOS package changes.
+
+### Fixed
+
+- The prebuilt macOS package now includes the web UI. In 0.1.2 and earlier the package was built without it, so `llama-server` answered `/` with 404. The UI is built from `tools/ui` with `npm ci` and its lockfile; it is not downloaded. The package script stops if no UI got embedded.
+
 ## [0.1.2] - 2026-11-30
 
 Tag `gravity-v0.1.2`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.0, plus the two upstream fixes listed below.
