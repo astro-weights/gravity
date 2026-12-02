@@ -38,6 +38,12 @@ for b in "${bins[@]}"; do
     fi
 done
 
+# gravity click: a Swift helper, system frameworks only
+swiftc -O -target arm64-apple-macos13.3 scripts/gravity-click.swift -o "$stage/libexec/gravity/gravity-click"
+if otool -L "$stage/libexec/gravity/gravity-click" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+    echo "gravity-click links a non-system library (listed above)" >&2; exit 1
+fi
+
 # bin/gravity, and the `gravity run` catalog beside the binaries (install.sh and the Homebrew
 # formula copy all of libexec/gravity)
 cp scripts/gravity "$stage/bin/gravity"
@@ -47,6 +53,7 @@ for c in version "cli --version"; do
     # shellcheck disable=SC2086
     "$stage/bin/gravity" $c 2>&1 | grep -qF "gravity $version" || { echo "bin/gravity $c does not print gravity $version" >&2; exit 1; }
 done
+"$stage/bin/gravity" click --help >/dev/null || { echo "bin/gravity click --help failed" >&2; exit 1; }
 "$stage/bin/gravity" run --list | grep '^qwen3.5-9b-terse ' >/dev/null || { echo "bin/gravity run --list does not list the catalog" >&2; exit 1; }
 
 cp LICENSE "$stage/"
