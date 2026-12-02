@@ -1,9 +1,12 @@
 #!/bin/bash
-# Build "Gravity Click.app" (ad-hoc signed) into a directory: scripts/build-gravity-click-app.sh OUTDIR VERSION
+# Build "Gravity Click.app" into a directory: scripts/build-gravity-click-app.sh OUTDIR VERSION
 # Used by scripts/package-macos.sh and scripts/test-gravity-click.sh, so the test builds what ships.
 # The bundle gives gravity click its own macOS permission identity (System Settings lists "Gravity
-# Click", whatever terminal started it). Ad-hoc signing: no Developer ID; macOS ties the permissions
-# to the signature, so a rebuilt app may need its toggles switched on again.
+# Click", whatever terminal started it). macOS ties the permissions to the signature:
+# - GRAVITY_CLICK_P12 set (base64 .p12, password in GRAVITY_CLICK_P12_PASSWORD; release builds):
+#   signed with that self-signed certificate. The designated requirement names the certificate,
+#   not the build, so permissions survive updates. No Developer ID, no notarization.
+# - unset (dev and PR builds): ad-hoc. Each build is a new identity; toggles may need switching again.
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: $0 OUTDIR VERSION" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,7 +16,23 @@ mkdir -p "$app/Contents/MacOS"
 swiftc -O -target arm64-apple-macos13.3 "$here/gravity-click.swift" -o "$app/Contents/MacOS/gravity-click"
 sed "s/@VERSION@/$2/g" "$here/gravity-click.Info.plist" >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
-codesign -s - --force "$app" 2>/dev/null
+if [ -n "${GRAVITY_CLICK_P12:-}" ]; then
+    # throwaway keychain, never on the search list; DevOps recipe (no trust setting needed to sign)
+    kd=$(mktemp -d)
+    kc="$kd/sign.keychain-db"
+    trap 'security delete-keychain "$kc" 2>/dev/null; rm -rf "$kd"' EXIT
+    kp=$(uuidgen)
+    security create-keychain -p "$kp" "$kc"
+    security unlock-keychain -p "$kp" "$kc"
+    printf %s "$GRAVITY_CLICK_P12" | base64 -D >"$kd/id.p12"
+    security import "$kd/id.p12" -k "$kc" -P "${GRAVITY_CLICK_P12_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+    id=$(security find-identity -p codesigning "$kc" | awk '$1 == "1)" { print $2; exit }')
+    [ -n "$id" ] || { echo "no code-signing identity in GRAVITY_CLICK_P12" >&2; exit 1; }
+    codesign --keychain "$kc" -s "$id" --force "$app" 2>/dev/null  # "replacing existing signature" (linker ad-hoc)
+else
+    codesign -s - --force "$app" 2>/dev/null
+fi
 codesign --verify --strict "$app"
 # system frameworks only
 if otool -L "$app/Contents/MacOS/gravity-click" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then

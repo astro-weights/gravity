@@ -31,6 +31,25 @@ ok
 ! grep -nE 'readLine|CGEvent\(keyboardEventSource|osascript|isatty|tcflush' "$here/gravity-click.swift" || fail "stdin or key synthesis in gravity-click.swift"
 ok
 
+# certificate signing (release builds): a throwaway self-signed cert in a throwaway keychain. Two
+# builds of different versions must differ in cdhash but keep one designated requirement naming the
+# certificate, which is what lets macOS keep the permissions across updates.
+o=/usr/bin/openssl
+$o req -x509 -newkey rsa:2048 -nodes -keyout "$t/k.pem" -out "$t/c.pem" -days 2 -subj "/CN=gravity click test" \
+    -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null &&
+    $o pkcs12 -export -inkey "$t/k.pem" -in "$t/c.pem" -out "$t/t.p12" -passout pass:pw || fail "make test cert"
+for v in 1 2; do
+    mkdir -p "$t/s$v"
+    GRAVITY_CLICK_P12=$(base64 <"$t/t.p12") GRAVITY_CLICK_P12_PASSWORD=pw \
+        "$here/build-gravity-click-app.sh" "$t/s$v" "0.0.$v" || fail "signed build $v"
+    codesign --verify --strict "$t/s$v/Gravity Click.app" || fail "signed build $v verify"
+    codesign -d -r- "$t/s$v/Gravity Click.app" 2>&1 | grep designated >"$t/dr$v"
+    codesign -dvvv "$t/s$v/Gravity Click.app" 2>&1 | grep -E '^(CDHash|Authority)=' >"$t/id$v"
+done
+grep -qE 'certificate (leaf|root) = H"' "$t/dr1" && cmp -s "$t/dr1" "$t/dr2" || fail "designated requirement: $(cat "$t/dr1" "$t/dr2")"
+grep -q '^Authority=gravity click test$' "$t/id1" && ! cmp -s "$t/id1" "$t/id2" || fail "authority/cdhash: $(cat "$t/id1" "$t/id2")"
+ok
+
 # gray PNGs of the three shapes
 python3 - "$t" <<'PY'
 import struct, sys, zlib
