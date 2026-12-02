@@ -6,6 +6,7 @@
 #   gravity cli ARGS      llama-cli ARGS
 #   gravity repack ARGS   llama-gravity-repack ARGS
 #   gravity run NAME      fetch NAME's base model and adapter (pinned by sha256) and serve them
+#   gravity click TEXT    macOS: ask a running vision server where TEXT is on screen, click after Enter
 #
 # GRAVITY_CACHE    where `run` keeps downloads (default: ~/Library/Caches/gravity on macOS,
 #                  ${XDG_CACHE_HOME:-~/.cache}/gravity elsewhere)
@@ -41,6 +42,8 @@ usage() {
     echo "  repack   runs llama-gravity-repack with the args"
     echo "  run      gravity run NAME [--eval] [-- llama-server args]: download and serve a"
     echo "           published adapter on its base model; gravity run --list shows the names"
+    echo "  click    gravity click \"INSTRUCTION\" (macOS): ask a running Granite Vision server where to"
+    echo "           click on a screenshot, show a red dot, click after you press Enter"
     echo "  version  prints the gravity version (also --version)"
     echo
     echo "Help for one command: gravity serve --help"
@@ -149,6 +152,7 @@ case "${1-}" in
     cli) shift; launch llama-cli "$@" ;;
     repack) shift; launch llama-gravity-repack "$@" ;;
     run) shift; run_model "$@" ;;
+    click) shift; [ "$(uname -s)" = Darwin ] || die "click runs on macOS only"; launch gravity-click "$@" ;;
     version | --version | -v) launch llama-server --version ;;
     help | --help | -h) usage ;;
     "") usage >&2; exit 2 ;;

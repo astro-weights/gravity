@@ -4,6 +4,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+### Added
+
+- `gravity click "INSTRUCTION"` (macOS): asks a running Granite Vision server where to click on a screenshot, shows a red dot, and clicks only after you press Enter.
+
 ### Changed
 
 - `gravity run` on Linux keeps downloads in `$XDG_CACHE_HOME/gravity` (default `~/.cache/gravity`); macOS keeps `~/Library/Caches/gravity`. It checks sha256 with `sha256sum` when `shasum` is missing.
