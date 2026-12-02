@@ -47,7 +47,8 @@ line. Anything else, EOF or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
   --scale S        pixels per screen point (tests, with --image)
   --help           this text
 
-Needs Screen Recording permission for your terminal app, and Accessibility to click.
+Needs Screen Recording permission for your terminal app, and permission to post mouse events to
+click (Accessibility; System & App Protection Override on macOS 27.3 and later).
 """
 
 var instruction: String?
@@ -90,8 +91,10 @@ if !dryRun && showSeconds == nil && isatty(STDIN_FILENO) == 0 {
 
 // ---- permissions: check and explain, never request -------------------------------------------------
 func needAccessibility() {
-    if AXIsProcessTrusted() { return }
-    fail(3, "clicking needs Accessibility permission. Open System Settings > Privacy & Security > Accessibility, enable your terminal app, then restart it.")
+    // the click posts CGEvents: PostEvent access is the real requirement. macOS 27 moved it from
+    // Accessibility (where AXIsProcessTrusted stays false) to System & App Protection Override.
+    if CGPreflightPostEventAccess() || AXIsProcessTrusted() { return }
+    fail(3, "clicking needs permission to post mouse events. Open System Settings > Privacy & Security > System & App Protection Override (Accessibility before macOS 27), enable your terminal app, then restart it.")
 }
 
 if imagePath == nil && !CGPreflightScreenCaptureAccess() {
