@@ -191,6 +191,17 @@ if [ -n "${SHOW:-}" ]; then
     "$t/pkg/bin/gravity" click --image "$t/wide.png" --scale 2 --show 3 --url "$stub" "the OK button" </dev/null >/dev/null
     [ $(($(date +%s) - s)) -ge 3 ] || fail "--show returned early"
     ok
+
+    # wrapper gone (its temp folder removed, as on Ctrl-C): the app quits within 2 s, long before --show 30 ends
+    mkdir "$t/gone"
+    "$bin" --image "$t/wide.png" --scale 2 --show 30 --url "$stub" --result "$t/gone/rc" "the OK button" >/dev/null &
+    gpid=$!
+    sleep 1
+    rm -rf "$t/gone"
+    s=$(date +%s)
+    wait "$gpid" || [ $? = 1 ]
+    [ $(($(date +%s) - s)) -le 2 ] || fail "app kept running after its result folder was removed"
+    ok
 fi
 
 echo "gravity click: $pass/$pass passed"

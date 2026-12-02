@@ -36,9 +36,16 @@ func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double,
 setvbuf(stdout, nil, _IONBF, 0)  // output is a file under `open`: show it as it happens
 var resultPath: String?
 /// The one way out: records the exit code in --result FILE (the wrapper waits for that file).
+/// atomically: the file appears complete (temp file + rename), never empty.
 func finish(_ code: Int32) -> Never {
-    if let p = resultPath { try? "\(code)\n".write(toFile: p, atomically: false, encoding: .utf8) }
+    if let p = resultPath { try? "\(code)\n".write(toFile: p, atomically: true, encoding: .utf8) }
     exit(code)
+}
+/// gravity click removes the folder of --result when it ends (Ctrl-C, its 400 s timeout): nobody is
+/// waiting for an answer any more, so this app must not click or keep a live overlay up.
+func wrapperGone() -> Bool {
+    guard let p = resultPath else { return false }
+    return !FileManager.default.fileExists(atPath: (p as NSString).deletingLastPathComponent)
 }
 func fail(_ code: Int32, _ msg: String) -> Never {
     FileHandle.standardError.write(Data("gravity click: \(msg)\n".utf8))
@@ -256,13 +263,10 @@ let pt = "(\(Int(point.x.rounded())), \(Int(point.y.rounded())))"
 print("\"\(instruction)\" -> \(pt)")
 print("Return on the dot to click, Esc to cancel")
 
-// gravity click removes the folder of --result when it ends (Ctrl-C included): nobody is waiting
-// for an answer any more, so go away instead of leaving a live overlay that Return could click
-if let p = resultPath {
-    let dir = (p as NSString).deletingLastPathComponent
-    Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-        if !FileManager.default.fileExists(atPath: dir) { finish(1) }
-    }
+// the wrapper may have gone while the model was thinking: no overlay, no keyboard focus, no click
+if wrapperGone() { finish(1) }
+Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+    if wrapperGone() { finish(1) }
 }
 
 if let secs = showSeconds {
@@ -286,14 +290,30 @@ func click(at p: CGPoint) {
 app.activate(ignoringOtherApps: true)
 let shownAt = ProcessInfo.processInfo.systemUptime  // same clock as NSEvent.timestamp
 win.makeKeyAndOrderFront(nil)
-NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+// Return arms on a fresh key down and clicks on the matching key up, so the key is already released
+// when the app exits and Return never reaches the app that was just clicked. Esc or any other key
+// cancels on key down.
+var returnDown = false
+NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in
+    let isReturn = e.keyCode == 36 || e.keyCode == 76  // Return, keypad Enter
+    if e.type == .keyUp {
+        guard returnDown && isReturn else { return nil }
+        win.orderOut(nil)
+        if wrapperGone() { finish(1) }
+        if !hasPostAccess() { fail(3, "permission to post mouse events is gone; nothing was clicked") }
+        click(at: point)
+        finish(0)
+    }
     // keys typed before the dot appeared, and held-down keys, never count
     if e.isARepeat || e.timestamp < shownAt { return nil }
-    guard e.keyCode == 36 || e.keyCode == 76 else { print("cancelled"); finish(1) }  // Return, keypad Enter
-    win.orderOut(nil)
-    if !hasPostAccess() { fail(3, "permission to post mouse events is gone; nothing was clicked") }
-    click(at: point)
-    finish(0)
+    guard isReturn else { print("cancelled"); finish(1) }
+    returnDown = true
+    return nil
+}
+// Activation can be refused (cooperative since macOS 14): then Return would go to another app and
+// the dot would lie. Give it a moment, then insist on being the key window.
+DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+    if !(NSApp.isActive && win.isKeyWindow) { print("could not take keyboard focus; nothing clicked"); finish(1) }
 }
 DispatchQueue.main.asyncAfter(deadline: .now() + ENTER_TIMEOUT) { print("timed out; cancelled"); finish(1) }
 app.run()

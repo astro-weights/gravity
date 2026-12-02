@@ -84,7 +84,7 @@ click() {
     oo=0 eo=0
     i=0
     while :; do
-        [ -e "$tmp/rc" ] && last=1 || last=
+        [ -s "$tmp/rc" ] && last=1 || last=
         n=$(wc -c <"$tmp/out" | tr -d ' ')
         [ "$n" -le "$oo" ] || { tail -c +$((oo + 1)) "$tmp/out"; oo=$n; }
         n=$(wc -c <"$tmp/err" | tr -d ' ')
