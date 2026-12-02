@@ -4,6 +4,14 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-01
+
+Tag `gravity-v0.1.5`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.4. Only the macOS package changes.
+
+### Added
+
+- `gravity run NAME` downloads a published adapter and its base model, then serves them with the adapter on at strength 1. `gravity run --list` shows the names: `qwen3.5-9b-terse` and `gemma-4-e4b-terse`. Each file comes from Hugging Face at a fixed commit and must match its sha256 before it is used; the base models are the Q4_K_M GGUFs from unsloth (5.7 GB and 5.0 GB). Downloads are kept in `~/Library/Caches/gravity` and an interrupted download resumes. `--eval` starts the server in eval mode instead (strength 0 until a request sets it, with a receipt on every answer). Arguments after `--` go to `llama-server`.
+
 ### Changed
 
 - `scripts/install.sh` installs the 0.1.4 layout: `gravity` to `~/.local/bin` and the binaries to `~/.local/libexec/gravity`. It removes the `llama-server`, `llama-cli` and `llama-gravity-repack` that 0.1.0 to 0.1.3 put in `~/.local/bin`; a `llama-server` or `llama-cli` there that is not gravity's is kept. It installs 0.1.4 and later only.
