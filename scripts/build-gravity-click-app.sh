@@ -29,7 +29,7 @@ if [ -n "${GRAVITY_CLICK_P12:-}" ]; then
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
     id=$(security find-identity -p codesigning "$kc" | awk '$1 == "1)" { print $2; exit }')
     [ -n "$id" ] || { echo "no code-signing identity in GRAVITY_CLICK_P12" >&2; exit 1; }
-    codesign --keychain "$kc" -s "$id" --force "$app" 2>/dev/null  # "replacing existing signature" (linker ad-hoc)
+    codesign --keychain "$kc" -s "$id" --force "$app"  # errors stay visible; prints "replacing existing signature"
 else
     codesign -s - --force "$app" 2>/dev/null
 fi
