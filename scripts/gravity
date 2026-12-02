@@ -79,6 +79,9 @@ fetch() {
         return
     fi
     mkdir -p "$cache" || die "cannot create $cache (set GRAVITY_CACHE)"
+    # checked before downloading: a missing tool would give an empty hash and delete a good file
+    command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 ||
+        die "need shasum or sha256sum to check downloads"
     url=$hf/$1/resolve/$2/$3
     have=0
     [ -f "$part" ] && have=$(wc -c <"$part" | tr -d ' ')
