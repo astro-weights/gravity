@@ -1,10 +1,10 @@
 name: Release
 
-# Tag `gravity-v<version>` (push one tag, never --tags): build the macOS arm64 tarball, attest it and attach it
+# Tag `gravity-v<version>` (push one tag, never --tags): build the macOS arm64 and Linux x86_64 (CPU) tarballs, attest them and attach them
 # to a DRAFT GitHub Release. Publishing the draft is a manual step for the user; this workflow never publishes.
 # workflow_dispatch, and pull requests that touch this file or the package script: dry run of the same build,
 # package and smoke test. A dry run uploads a run artifact only, no release and no attestation.
-# The repo is public, so hosted macOS minutes and artifact attestations cost nothing.
+# The repo is public, so hosted runner minutes and artifact attestations cost nothing.
 on:
   push:
     tags: ["gravity-v*"]
@@ -13,6 +13,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package-macos.sh
+      - scripts/package-linux.sh
       - scripts/gravity
       - scripts/gravity-catalog.tsv
 
@@ -21,8 +22,22 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest  # arm64, same image as macos.yml (macos-14 is retired); checked below
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest   # arm64, same image as macos.yml (macos-14 is retired); checked below
+            target: macos-arm64
+            arch: arm64
+            script: scripts/package-macos.sh
+          # Oldest hosted Ubuntu: glibc 2.35, so the tarball runs on 22.04, Debian 12 and newer.
+          # CPU, not CUDA: hosted runners have no GPU (a CUDA build would ship untested) and CPU needs no driver match.
+          - os: ubuntu-22.04
+            target: linux-x86_64
+            arch: x86_64
+            script: scripts/package-linux.sh
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write      # Sigstore signing for the provenance attestation
@@ -35,22 +50,24 @@ jobs:
           # (a shallow clone gives 1, so --version said 'build 1').
           fetch-depth: 0
           fetch-tags: false
-      # The script owns the build flags (static, Metal embedded) and writes dist/.
+      # The script owns the build flags and writes dist/.
       - name: Build and package
-        run: scripts/package-macos.sh
+        run: ${{ matrix.script }}
       # No unit tests here: the script builds only the 3 shipped targets. macos.yml runs ctest on the same tag.
       # Tag, tarball name, CHANGELOG section and `--version` must all name the same version.
       - name: Version check and tarball smoke test
         env:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          [ "$(uname -m)" = arm64 ] || { echo "::error::runner is $(uname -m), tarball says arm64"; exit 1; }
+          [ "$(uname -m)" = "$ARCH" ] || { echo "::error::runner is $(uname -m), tarball says $ARCH"; exit 1; }
           shopt -s nullglob
-          tars=(dist/gravity-*-macos-arm64.tar.gz)
-          [ "${#tars[@]}" -eq 1 ] || { echo "::error::expected one dist/gravity-*-macos-arm64.tar.gz, got ${#tars[@]}"; exit 1; }
+          tars=(dist/gravity-*-"$TARGET".tar.gz)
+          [ "${#tars[@]}" -eq 1 ] || { echo "::error::expected one dist/gravity-*-$TARGET.tar.gz, got ${#tars[@]}"; exit 1; }
           name=$(basename "${tars[0]}" .tar.gz)
-          v=${name#gravity-}; v=${v%-macos-arm64}
+          v=${name#gravity-}; v=${v%-"$TARGET"}
           if [ "$EVENT" = push ] && [ "$REF_NAME" != "gravity-v$v" ]; then
             echo "::error::tag $REF_NAME does not match packaged version $v"; exit 1
           fi
@@ -81,7 +98,7 @@ jobs:
           subject-path: dist/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: dist-${{ matrix.target }}
           # Tarball + checksum only: the script also leaves the unpacked folder in dist/.
           path: |
             dist/*.tar.gz
@@ -101,7 +118,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          pattern: dist-*
+          merge-multiple: true
           path: dist
       - name: Create draft release (never published here)
         env:
