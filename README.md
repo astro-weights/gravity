@@ -134,7 +134,7 @@ Full documentation: <https://astro-weights.dev/gravity/docs/>
 
 - [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/)
 - [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/) (macOS)
-- [Install on a Mac](https://astro-weights.dev/gravity/docs/how-to/install/)
+- [Install](https://astro-weights.dev/gravity/docs/how-to/install/) (macOS, Linux x86_64)
 - [Build from source](https://astro-weights.dev/gravity/docs/how-to/build/)
 - [Evaluate an adapter](https://astro-weights.dev/gravity/docs/how-to/evaluate-adapter/) with astro-weights
 - [Stream MoE experts](https://astro-weights.dev/gravity/docs/how-to/stream-moe-experts/) (experimental)
