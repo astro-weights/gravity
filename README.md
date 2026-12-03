@@ -106,14 +106,14 @@ To pin the files by hand and switch the adapter per request, see the [Quickstart
 
 ### Click on screen (macOS)
 
-On `main`, not in a release yet (0.1.5 does not have it). `gravity click` takes a screenshot of your main display, asks a running Granite Vision server where the thing you describe is, and shows a red dot there. Press Return to click on the dot. Esc, any other key or 60 s without a key cancels. It never starts a server, so start one first:
+On `main`, not in a release yet (0.1.5 does not have it). `gravity click` takes a screenshot of your main display, asks a running Granite Vision or Qwen3.5-4B server where the thing you describe is, and shows a red dot there. Press Return to click on the dot. Esc, any other key or 60 s without a key cancels. It never starts a server, so start one first:
 
 ```bash
 gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
 gravity click "the Save button"
 ```
 
-`--dry-run` prints where it would click as JSON and never clicks. The first run asks macOS for permission for the app "Gravity Click", not your terminal, then exits; switch it on in System Settings and run again. Model, permissions and exit codes: [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/).
+It picks a profile from the model name the server reports. Qwen takes `--preset fast|balanced|precise` (default `fast`); Granite has no presets. `--no-zoom` skips the second, zoomed-in pass. `--dry-run` prints where it would click as JSON and never clicks. The first run asks macOS for permission for the app "Gravity Click", not your terminal, then exits; switch it on in System Settings and run again. Models, preset times, permissions and exit codes: [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/).
 
 ## Docs
 
