@@ -4,8 +4,13 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-03
+
+Tag `gravity-v0.1.6`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.5.
+
 ### Added
 
+- A Linux x86_64 package (CPU only, no GPU backend) beside the macOS arm64 one. It has the same `gravity` command and layout; `gravity click` is macOS only.
 - `gravity click "INSTRUCTION"` (macOS): asks a running Granite Vision server where to click on a screenshot, shows a red dot, and clicks only after you press Return on the dot (Esc cancels). It runs as `Gravity Click.app`, so Screen Recording and mouse-event permission are listed in System Settings under that name, whichever terminal you use; the first run asks for them and opens System Settings. Release builds are signed with a project certificate (self-signed, no Developer ID), so the permissions stay on across updates. Before clicking it checks the screen under the dot again and cancels if it changed since the screenshot.
 - `gravity click` asks the model a second time on a zoomed-in crop around its first answer, which lands clicks on small targets more often. Each click takes about twice as long (about 10.6 s instead of 5.2 s with the f16 model on an M3 Pro). `--no-zoom` asks once, which is faster and slightly better on web pages.
 - `gravity click` works with Qwen3.5 as well as Granite Vision. It picks the prompt and answer format from the model name the server reports, or from `--profile granite|qwen`. For Qwen it switches thinking off and offers three speed/accuracy presets (M3 Pro, 3024×1964 screen): `--preset fast` (default, about 8 s a click), `balanced` (about 14 s) and `precise` (about 40 s, the most accurate). Zoom did about 5 points worse on phone-shaped screenshots in testing, so use `--no-zoom` there.
