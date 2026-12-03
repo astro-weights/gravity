@@ -29,6 +29,7 @@ struct Profile {
     let numbers: Int       // 4: box [x1, y1, x2, y2], click at its centre; 2: point (x, y)
     let tall169: Bool      // tall-screen y rule, measured on Granite only
     let zoom: Bool         // default when neither --zoom nor --no-zoom is given
+    let zoomFraction: Double  // zoom crop: this fraction of the screenshot's width and height
     let maxSide: Double?   // longest side sent; bigger screenshots are scaled down (LANCZOS)
     let noThinking: Bool   // chat template kwarg enable_thinking=false, else the reply is reasoning
 }
@@ -36,11 +37,11 @@ let PROFILES = [
     // Granite Vision 5.0 (+ g1 adapter): Research VG0/a33u
     Profile(name: "granite",
             prompt: "Find the UI element for this instruction: \"{q}\". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.",
-            numbers: 4, tall169: true, zoom: true, maxSide: nil, noThinking: false),
-    // Qwen3.5-4B zero-shot: Research GB1b (ScreenSpot-Pro 0.541); zoom not measured yet, so off
+            numbers: 4, tall169: true, zoom: true, zoomFraction: 0.33, maxSide: nil, noThinking: false),
+    // Qwen3.5-4B zero-shot: Research GB1b (ScreenSpot-Pro 0.541; with a50u zoom 0.671)
     Profile(name: "qwen",
             prompt: "Where should I click to: \"{q}\"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.",
-            numbers: 2, tall169: false, zoom: false, maxSide: 3200, noThinking: true),
+            numbers: 2, tall169: false, zoom: true, zoomFraction: 0.5, maxSide: 3200, noThinking: true),
 ]
 let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // stale-dot check: before clicking, this many points around the dot are captured again and compared
@@ -48,10 +49,9 @@ let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // Calibration knob: raise it if animated screens cancel too often, lower it if moved windows slip by.
 let STALE_REGION = 48.0
 let STALE_MAX_DIFF = 10.0
-// zoom, on by default (Research a33u; ScreenSpot-Pro +11.6 pp for g1; --no-zoom skips it): second
-// pass on a ZOOM_FRACTION x ZOOM_FRACTION crop of the screenshot,
-// centred on the first answer, clamped inside it, upscaled back to full size; same prompt.
-let ZOOM_FRACTION = 0.33
+// zoom (Research a33u for Granite, ScreenSpot-Pro +11.6 pp with g1; a50u for Qwen, +13.0 pp): second
+// pass on a crop of profile.zoomFraction of the screenshot, centred on the first answer, clamped inside
+// it, upscaled back to full size (then the profile's size cap); same prompt. --no-zoom skips it.
 
 /// Model point (0...FRAME) -> pixels of the W x H screenshot. No affine on purpose.
 func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double, tall169: Bool) -> (Double, Double) {
@@ -382,7 +382,8 @@ func pngData(_ rgb: [UInt8], _ w: Int, _ h: Int, _ cs: CGColorSpace) -> Data {
 // size sent: the screenshot as is, or scaled down (aspect kept) to the profile's longest side.
 // Answers are 0...FRAME of the image sent, so they map onto the screenshot unchanged.
 let shrink = profile.maxSide.map { min(1, $0 / max(pw, ph)) } ?? 1
-let sw = Int((pw * shrink).rounded()), sh = Int((ph * shrink).rounded())
+// Python round() (half to even), as in Research's reference
+let sw = Int((pw * shrink).rounded(.toNearestOrEven)), sh = Int((ph * shrink).rounded(.toNearestOrEven))
 let reply = ask(shrink < 1 ? pngData(pilLanczos(decoded().px, W, H, sw, sh), sw, sh, decoded().cs) : png)
 guard let first = answer(reply) else {
     print(reply)
@@ -397,15 +398,17 @@ if zoom {
     // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
     // the gain; tall169 stays for the pass-1 point used when pass 2 has no box
     let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
-    let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
+    let cw = (profile.zoomFraction * pw).rounded(), ch = (profile.zoomFraction * ph).rounded()
     let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
     let cwi = Int(cw), chi = Int(ch), x0i = Int(x0), y0i = Int(y0), px = decoded().px
     var crop = [UInt8](repeating: 0, count: cwi * chi * 3)
     for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
         crop[(y * cwi + x) * 3 + c] = px[((y0i + y) * W + x0i + x) * 3 + c]
     } } }
-    // upscaled to the size pass 1 sent (the screenshot for Granite)
-    let out = pngData(pilLanczos(crop, cwi, chi, sw, sh), sw, sh, decoded().cs)
+    // upscaled to the screenshot's size, then capped like pass 1: two resizes, as in Research's reference
+    var big = pilLanczos(crop, cwi, chi, W, H)
+    if shrink < 1 { big = pilLanczos(big, W, H, sw, sh) }
+    let out = pngData(big, sw, sh, decoded().cs)
     if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { try? out.write(to: URL(fileURLWithPath: f)) }
     let reply2 = ask(out)
     var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]
