@@ -15,6 +15,8 @@ on:
       - scripts/package-macos.sh
       - scripts/package-linux.sh
       - scripts/build-gravity-click-app.sh
+      - scripts/test-gravity-click.sh
+      - scripts/gravity-click.swift
       - scripts/gravity
       - scripts/gravity-catalog.tsv
 
@@ -107,6 +109,10 @@ jobs:
           fi
           mv build-release.off build-release
           echo "version $v"
+      # Includes a signed build with a throwaway cert on this runner (the 0.1.6 signing fail passed on a dev Mac).
+      - name: gravity click test (macOS)
+        if: matrix.target == 'macos-arm64'
+        run: bash scripts/test-gravity-click.sh
       # One real `gravity run` on Linux (hosted macOS has no usable Metal): download base + adapter
       # (5.0 GB, sha256-checked), load on CPU, answer one request. Catches what --version and --list cannot.
       - name: gravity run, real download and request (Linux)
