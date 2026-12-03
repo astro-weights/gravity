@@ -36,12 +36,18 @@ put() { # repo commit file content
 put org/base-GGUF c1 base.gguf "base model bytes 0123456789"
 put me/adapter c2 lora.gguf "adapter bytes"
 put org/big-GGUF c3 big.gguf "a longer base file for the resume check, 0123456789abcdef"
+put org/vis-GGUF c4 vis.gguf "vision base bytes"
+put org/vis-GGUF c4 mmproj-vis.gguf "image projector bytes"
 f=$t/hf/org/base-GGUF/resolve/c1/base.gguf
 g=$t/hf/me/adapter/resolve/c2/lora.gguf
 h=$t/hf/org/big-GGUF/resolve/c3/big.gguf
 bs=$(sha "$f")
 as=$(sha "$g")
 hs=$(sha "$h")
+v=$t/hf/org/vis-GGUF/resolve/c4/vis.gguf
+m=$t/hf/org/vis-GGUF/resolve/c4/mmproj-vis.gguf
+vs=$(sha "$v")
+ms=$(sha "$m")
 size() { wc -c <"$1" | tr -d ' '; }
 
 tab=$(printf '\t')
@@ -50,6 +56,7 @@ tab=$(printf '\t')
     echo "tiny${tab}org/base-GGUF${tab}c1${tab}base.gguf${tab}$(size "$f")${tab}$bs${tab}me/adapter${tab}c2${tab}lora.gguf${tab}$(size "$g")${tab}$as${tab}-ngl 99 -c 8192${tab}https://example.org/tiny"
     echo "bad${tab}org/base-GGUF${tab}c1${tab}base.gguf${tab}$(size "$f")${tab}0000000000000000000000000000000000000000000000000000000000000000${tab}me/adapter${tab}c2${tab}lora.gguf${tab}$(size "$g")${tab}$as${tab}-ngl 99${tab}https://example.org/bad"
     echo "big${tab}org/big-GGUF${tab}c3${tab}big.gguf${tab}$(size "$h")${tab}$hs${tab}me/adapter${tab}c2${tab}lora.gguf${tab}$(size "$g")${tab}$as${tab}-ngl 99${tab}https://example.org/big"
+    echo "vis${tab}org/vis-GGUF${tab}c4${tab}vis.gguf${tab}$(size "$v")${tab}$vs${tab}org/vis-GGUF${tab}c4${tab}mmproj-vis.gguf${tab}$(size "$m")${tab}$ms${tab}-ngl 99 --reasoning off${tab}https://example.org/vis"
 } >"$t/catalog.tsv"
 
 export GRAVITY_CATALOG="$t/catalog.tsv" GRAVITY_CACHE="$t/cache" HF_ENDPOINT="file://$t/hf" ARGS_OUT="$t/args"
@@ -91,6 +98,19 @@ ok
 gr run tiny --eval -- --port 18000 --alias x 2>"$t/err"
 has --eval-mode && has --port && has 18000 && has --alias
 grep -q '127.0.0.1:18000' "$t/err" && grep -q 'strength 0 until a request sets it' "$t/err" || fail "--eval notes: $(cat "$t/err")"
+ok
+
+# vision row: the second file (mmproj*) is an image projector -> --mmproj, no --lora, no --eval
+gr run vis 2>"$t/err"
+has --mmproj && has "$t/cache/$ms.gguf" && has --model-sha256 && has "$vs" && has --reasoning && has off
+grep -qx -- --lora "$t/args" && fail "vision row passed --lora"
+grep -q 'Image projector: mmproj-vis.gguf' "$t/err" || fail "vision notes: $(cat "$t/err")"
+ok
+gr run --list | grep -q '^vis .*image projector' || fail "--list kind: $(gr run --list)"
+ok
+rc=0
+gr run vis --eval 2>/dev/null || rc=$?
+[ "$rc" != 0 ] || fail "--eval on a vision row ran"
 ok
 
 # wrong sha256: exit 1, nothing kept
