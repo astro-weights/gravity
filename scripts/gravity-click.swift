@@ -28,6 +28,10 @@ let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // Calibration knob: raise it if animated screens cancel too often, lower it if moved windows slip by.
 let STALE_REGION = 48.0
 let STALE_MAX_DIFF = 10.0
+// zoom, on by default (Research a33u; ScreenSpot-Pro +11.6 pp for g1; --no-zoom skips it): second
+// pass on a ZOOM_FRACTION x ZOOM_FRACTION crop of the screenshot,
+// centred on the first answer, clamped inside it, upscaled back to full size; same prompt.
+let ZOOM_FRACTION = 0.33
 
 /// Model point (0...FRAME) -> pixels of the W x H screenshot. No affine on purpose.
 func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double, Double) {
@@ -52,6 +56,46 @@ func meanDiff(_ a: CGImage, _ b: CGImage) -> Double {
     var sum = 0
     for i in 0..<ga.count where i % 4 != 3 { sum += abs(Int(ga[i]) - Int(gb[i])) }
     return Double(sum) / Double(n * n * 3)
+}
+/// Pillow's Image.resize((ow, oh), LANCZOS) for 8-bit RGB, ported from Pillow's Resample.c: per axis,
+/// weights sinc(t)·sinc(t/3) for -3 <= t < 3 around centre (i + 0.5)·in/out, normalised, rounded to
+/// 22-bit fixed point; horizontal pass clipped to 0...255, then vertical pass. Bit-equal on purpose:
+/// the --zoom gain was measured with PIL, and the model answers differently on other resamplers.
+func pilLanczos(_ p: [UInt8], _ w: Int, _ h: Int, _ ow: Int, _ oh: Int) -> [UInt8] {
+    let bits = 22
+    func sinc(_ x: Double) -> Double { x == 0 ? 1 : sin(x * Double.pi) / (x * Double.pi) }
+    func coeffs(_ n: Int, _ on: Int) -> [(lo: Int, k: [Int])] {
+        let scale = Double(n) / Double(on), fs = max(scale, 1), support = 3 * fs, ss = 1 / fs
+        return (0..<on).map { i in
+            let c = (Double(i) + 0.5) * scale
+            let lo = max(Int(c - support + 0.5), 0), hi = min(Int(c + support + 0.5), n)
+            var ws = (lo..<hi).map { x -> Double in
+                let t = (Double(x) - c + 0.5) * ss
+                return -3 <= t && t < 3 ? sinc(t) * sinc(t / 3) : 0
+            }
+            let sum = ws.reduce(0, +)
+            if sum != 0 { ws = ws.map { $0 / sum } }
+            return (lo, ws.map { Int($0 < 0 ? -0.5 + $0 * Double(1 << bits) : 0.5 + $0 * Double(1 << bits)) })
+        }
+    }
+    func clip8(_ v: Int) -> UInt8 { v <= 0 ? 0 : v >= 1 << (bits + 8) ? 255 : UInt8(v >> bits) }
+    let half = 1 << (bits - 1), cx = coeffs(w, ow), cy = coeffs(h, oh)
+    var tmp = [UInt8](repeating: 0, count: ow * h * 3), out = [UInt8](repeating: 0, count: ow * oh * 3)
+    p.withUnsafeBufferPointer { p in tmp.withUnsafeMutableBufferPointer { tmp in
+        for y in 0..<h { for (x, c) in cx.enumerated() { for ch in 0..<3 {
+            var s = half
+            for (j, k) in c.k.enumerated() { s += Int(p[(y * w + c.lo + j) * 3 + ch]) * k }
+            tmp[(y * ow + x) * 3 + ch] = clip8(s)
+        } } }
+    } }
+    tmp.withUnsafeBufferPointer { tmp in out.withUnsafeMutableBufferPointer { out in
+        for (y, c) in cy.enumerated() { for x in 0..<ow { for ch in 0..<3 {
+            var s = half
+            for (j, k) in c.k.enumerated() { s += Int(tmp[((c.lo + j) * ow + x) * 3 + ch]) * k }
+            out[(y * ow + x) * 3 + ch] = clip8(s)
+        } } }
+    } }
+    return out
 }
 func loadImage(_ path: String) -> CGImage? {
     guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
@@ -89,6 +133,8 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
                    gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
   --dry-run        print the result as one JSON line; no overlay, no click
   --show SECONDS   show the red dot that long, then exit; never clicks
+  --no-zoom        ask once; by default it asks a second time on a zoomed-in crop around the
+                   first answer, more precise on small targets but about twice as slow
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
   --result FILE    write the exit code to FILE (gravity click sets this)
@@ -107,6 +153,7 @@ var url = "http://127.0.0.1:9931"
 var imagePath: String?
 var scaleOverride: Double?
 var dryRun = false
+var zoom = true
 var showSeconds: Double?
 
 var argv = CommandLine.arguments.dropFirst()
@@ -133,6 +180,7 @@ while let a = argv.popFirst() {
     case "--scale": scaleOverride = number(a)
     case "--show": showSeconds = number(a)
     case "--dry-run": dryRun = true
+    case "--no-zoom": zoom = false
     default:
         if a.hasPrefix("-") { fail(2, "unknown option '\(a)' (see gravity click --help)") }
         if instruction != nil { fail(2, "one INSTRUCTION only; quote it") }
@@ -191,53 +239,115 @@ let shotImage = CGImageSourceCreateImageAtIndex(src, 0, nil)  // for the stale-d
 if imagePath == nil { try? FileManager.default.removeItem(atPath: shot) }  // the bytes are in memory
 
 // ---- model call ----------------------------------------------------------------------------------
-let body: [String: Any] = [
-    "messages": [["role": "user", "content": [
-        ["type": "image_url", "image_url": ["url": "data:image/png;base64," + png.base64EncodedString()]],
-        ["type": "text", "text": PROMPT.replacingOccurrences(of: "{q}", with: instruction)],
-    ]]],
-    "temperature": 0,
-    "max_tokens": 64,
-]
 let noServer = "no server at \(url); start one with gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf (see docs)"
-guard let endpoint = URL(string: url.hasSuffix("/") ? url + "v1/chat/completions" : url + "/v1/chat/completions"),
-      let payload = try? JSONSerialization.data(withJSONObject: body)
+guard let endpoint = URL(string: url.hasSuffix("/") ? url + "v1/chat/completions" : url + "/v1/chat/completions")
 else { fail(2, "bad --url '\(url)'") }
-var req = URLRequest(url: endpoint, timeoutInterval: 300)
-req.httpMethod = "POST"
-req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-req.httpBody = payload
-
-var respData: Data?
-var respErr: Error?
-var respCode = 0
-let done = DispatchSemaphore(value: 0)
-URLSession.shared.dataTask(with: req) { d, r, e in
-    respData = d; respErr = e; respCode = (r as? HTTPURLResponse)?.statusCode ?? 0
-    done.signal()
-}.resume()
-done.wait()
-if let e = respErr {
-    let code = (e as? URLError)?.code
-    fail(2, code == .cannotConnectToHost || code == .cannotFindHost
-        ? noServer : "request to \(url) failed: \(e.localizedDescription)")
+/// One grounding question about a PNG; returns the reply text.
+func ask(_ image: Data) -> String {
+    let body: [String: Any] = [
+        "messages": [["role": "user", "content": [
+            ["type": "image_url", "image_url": ["url": "data:image/png;base64," + image.base64EncodedString()]],
+            ["type": "text", "text": PROMPT.replacingOccurrences(of: "{q}", with: instruction)],
+        ]]],
+        "temperature": 0,
+        "max_tokens": 64,
+    ]
+    var req = URLRequest(url: endpoint, timeoutInterval: 300)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = try! JSONSerialization.data(withJSONObject: body)
+    var respData: Data?
+    var respErr: Error?
+    var respCode = 0
+    let done = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: req) { d, r, e in
+        respData = d; respErr = e; respCode = (r as? HTTPURLResponse)?.statusCode ?? 0
+        done.signal()
+    }.resume()
+    done.wait()
+    if let e = respErr {
+        let code = (e as? URLError)?.code
+        fail(2, code == .cannotConnectToHost || code == .cannotFindHost
+            ? noServer : "request to \(url) failed: \(e.localizedDescription)")
+    }
+    guard respCode == 200, let rd = respData,
+          let obj = try? JSONSerialization.jsonObject(with: rd) as? [String: Any],
+          let choice = (obj["choices"] as? [[String: Any]])?.first,
+          let reply = (choice["message"] as? [String: Any])?["content"] as? String
+    else { fail(2, "server at \(url) answered HTTP \(respCode) without a chat reply") }
+    return reply
 }
-guard respCode == 200, let rd = respData,
-      let obj = try? JSONSerialization.jsonObject(with: rd) as? [String: Any],
-      let choice = (obj["choices"] as? [[String: Any]])?.first,
-      let reply = (choice["message"] as? [String: Any])?["content"] as? String
-else { fail(2, "server at \(url) answered HTTP \(respCode) without a chat reply") }
+/// Centre (0...FRAME) of the first box [x1, y1, x2, y2] in a reply = its first four numbers.
+func boxCentre(_ reply: String) -> (box: [Double], x: Double, y: Double)? {
+    let n = try! NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
+        .matches(in: reply, range: NSRange(reply.startIndex..., in: reply))
+        .compactMap { Double(String(reply[Range($0.range, in: reply)!])) }
+    return n.count < 4 ? nil : (Array(n[0..<4]), (n[0] + n[2]) / 2, (n[1] + n[3]) / 2)
+}
 
-// first four numbers = box [x1, y1, x2, y2]; click at its centre
-let nums = try! NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
-    .matches(in: reply, range: NSRange(reply.startIndex..., in: reply))
-    .compactMap { Double(String(reply[Range($0.range, in: reply)!])) }
-if nums.count < 4 {
+let reply = ask(png)
+guard let first = boxCentre(reply) else {
     print(reply)
     fail(4, "no box [x1, y1, x2, y2] in the reply above")
 }
-let xm = (nums[0] + nums[2]) / 2, ym = (nums[1] + nums[3]) / 2
-let (ix, iy) = toImagePx(xm, ym, pw, ph)
+let (xm, ym) = (first.x, first.y)
+var (ix, iy) = toImagePx(xm, ym, pw, ph)
+
+// ---- second pass on a zoomed crop (Research a33u; --no-zoom skips it) -------------------------------------
+var zoomInfo: Any = NSNull()
+if zoom {
+    // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
+    // the gain; tall169 stays for the pass-1 point used when pass 2 has no box
+    let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
+    let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
+    let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
+    // pixels as stored: drawn into a context of the image's own RGB colour space, so no colour matching
+    // (PIL ignores colour profiles too); alpha dropped like PIL's convert("RGB")
+    let W = Int(pw), H = Int(ph), cwi = Int(cw), chi = Int(ch), x0i = Int(x0), y0i = Int(y0)
+    guard let full = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail(2, "cannot make the zoomed image") }
+    let cs = full.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    // alpha: reread the same pixel bytes as "skip alpha", so drawing does not blend them onto black
+    var opaque = full
+    let alpha: [CGImageAlphaInfo] = [.last, .first, .premultipliedLast, .premultipliedFirst]
+    if alpha.contains(full.alphaInfo), full.colorSpace?.model == .rgb, full.bitsPerComponent == 8, let prov = full.dataProvider {
+        let skip: CGImageAlphaInfo = [.last, .premultipliedLast].contains(full.alphaInfo) ? .noneSkipLast : .noneSkipFirst
+        let info = full.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue | skip.rawValue
+        opaque = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: full.bitsPerPixel,
+                         bytesPerRow: full.bytesPerRow, space: cs, bitmapInfo: CGBitmapInfo(rawValue: info),
+                         provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent) ?? full
+    }
+    var rgbx = [UInt8](repeating: 0, count: W * H * 4)
+    rgbx.withUnsafeMutableBytes { buf in
+        let ctx = CGContext(data: buf.baseAddress, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(opaque, in: CGRect(x: 0, y: 0, width: W, height: H))
+    }
+    var crop = [UInt8](repeating: 0, count: cwi * chi * 3)
+    for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
+        crop[(y * cwi + x) * 3 + c] = rgbx[((y0i + y) * W + x0i + x) * 4 + c]
+    } } }
+    let big = pilLanczos(crop, cwi, chi, W, H)
+    let out = NSMutableData()
+    guard let prov = CGDataProvider(data: Data(big) as CFData),
+          let img = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: W * 3, space: cs,
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: prov,
+                            decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+          let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)
+    else { fail(2, "cannot make the zoomed image") }
+    CGImageDestinationAddImage(dst, img, nil)
+    guard CGImageDestinationFinalize(dst) else { fail(2, "cannot make the zoomed image") }
+    // GRAVITY_CLICK_ZOOM_DUMP=FILE keeps the pass-2 PNG (direct runs only), to diff against PIL
+    if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { out.write(toFile: f, atomically: true) }
+    let reply2 = ask(out as Data)
+    var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]
+    // no box on the second pass: keep the first answer
+    if let z = boxCentre(reply2) {
+        ix = min(max(x0 + z.x / FRAME * cw, 0), pw - 1)
+        iy = min(max(y0 + z.y / FRAME * ch, 0), ph - 1)
+        info["model"] = [z.x, z.y]
+    }
+    zoomInfo = info
+}
 
 // ---- pixels -> points ----------------------------------------------------------------------------
 // primary display (screens[0], origin of the CGEvent space), not NSScreen.main (the focused one)
@@ -247,7 +357,7 @@ let point = CGPoint(x: ix / scale, y: iy / scale)
 
 if dryRun {
     let out: [String: Any] = [
-        "reply": reply, "box": Array(nums[0..<4]), "model": [xm, ym], "image_px": [ix, iy],
+        "reply": reply, "box": first.box, "model": [xm, ym], "image_px": [ix, iy], "zoom": zoomInfo,
         "image_size": [pw, ph], "scale": scale, "point": [point.x, point.y],
     ]
     let j = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
