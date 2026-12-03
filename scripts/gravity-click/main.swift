@@ -54,8 +54,11 @@ Runs as the app "Gravity Click". Takes a screenshot of the main display, asks a 
 Vision server where INSTRUCTION is, and shows a red dot there. Press Return to click on the dot;
 Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
 
-  --url URL        the server (default http://127.0.0.1:9931); start one with
+  --server URL     the server (default http://127.0.0.1:9931, or env GRAVITY_BASE_URL); a
+                   trailing /v1 is fine. --url is the same. Start one with
                    gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
+  --api-key KEY    send "Authorization: Bearer KEY" (or env GRAVITY_API_KEY, which does not show
+                   in the process list)
   --dry-run        print the result as one JSON line; no overlay, no click
   --show SECONDS   show the red dot that long, then exit; never clicks
   --zoom, --no-zoom
@@ -72,6 +75,10 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
                    print the stale-dot difference of two images; exit 0 same, 1 changed (tests)
   --help           this text
 
+Every run sends a screenshot of your screen to the server (--image: that image). For a server on
+another machine gravity click asks once, in the terminal, and remembers the answer in
+~/Library/Application Support/gravity/remote-hosts (folder: env GRAVITY_CONFIG_DIR).
+
 Permissions belong to "Gravity Click" in System Settings > Privacy & Security, not to your
 terminal: Screen Recording, and to click, System & App Protection Override on macOS 27.3 and
 later (Accessibility before). The first run asks for what is missing, opens System Settings and
@@ -79,7 +86,8 @@ exits 3; switch both on for "Gravity Click", then run gravity click again (no re
 """
 
 var instruction: String?
-var url = "http://127.0.0.1:9931"
+var url: String?
+var apiKey: String?
 var imagePath: String?
 var scaleOverride: Double?
 var dryRun = false
@@ -100,7 +108,10 @@ func number(_ opt: String) -> Double {
 while let a = argv.popFirst() {
     switch a {
     case "--help", "-h": print(usage); finish(0)
-    case "--url": url = value(a)
+    case "--server", "--url":
+        url = value(a)
+        if url!.isEmpty { fail(2, "\(a) needs a URL") }
+    case "--api-key": apiKey = value(a)
     case "--image": imagePath = value(a)
     case "--result": resultPath = value(a)
     case "--compare":
@@ -129,6 +140,17 @@ while let a = argv.popFirst() {
     }
 }
 guard let instruction else { fail(2, "INSTRUCTION missing (see gravity click --help)") }
+
+// ---- server: flags win over env; a server on another machine needs the user's earlier consent ------
+let env = ProcessInfo.processInfo.environment
+func envValue(_ k: String) -> String? { env[k].flatMap { $0.isEmpty ? nil : $0 } }
+let serverURL = normalizeServerURL(url ?? envValue("GRAVITY_BASE_URL") ?? "http://127.0.0.1:9931")
+let key = apiKey ?? envValue("GRAVITY_API_KEY")
+guard let target = serverOrigin(serverURL) else { fail(2, "bad server URL '\(serverURL)'") }
+// before any screenshot or request, also with --image: the image leaves this machine too
+if !target.local && !remoteAllowed(target.origin) {
+    fail(2, "screenshots would go to \(target.origin); run gravity click once in a terminal to allow it (or add it to \(remoteHostsFile()))")
+}
 
 // ---- permissions: all checked up front, so one visit to System Settings fixes everything ---------
 let clicks = !dryRun && showSeconds == nil
@@ -178,7 +200,7 @@ if imagePath == nil { try? FileManager.default.removeItem(atPath: shot) }  // th
 // ---- ask: Core.swift ------------------------------------------------------------------------------
 let located: Located
 do {
-    let server = Server(url: url)
+    let server = Server(url: serverURL, apiKey: key)
     let profile = try pickProfile(server: server, name: profileName, preset: presetName)
     located = try locate(png: png, instruction: instruction, server: server, profile: profile,
                          zoom: zoomFlag ?? profile.zoom,

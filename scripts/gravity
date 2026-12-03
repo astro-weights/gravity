@@ -6,12 +6,15 @@
 #   gravity cli ARGS      llama-cli ARGS
 #   gravity repack ARGS   llama-gravity-repack ARGS
 #   gravity run NAME      fetch NAME's base model and adapter (pinned by sha256) and serve them
-#   gravity click TEXT    macOS: ask a running vision server where TEXT is on screen, click after Return
+#   gravity click TEXT    macOS: ask a vision server where TEXT is on screen, click after Return
 #
 # GRAVITY_CACHE    where `run` keeps downloads (default: ~/Library/Caches/gravity on macOS,
 #                  ${XDG_CACHE_HOME:-~/.cache}/gravity elsewhere)
 # GRAVITY_CATALOG  the `run` catalog (default: catalog.tsv next to the binaries)
 # HF_ENDPOINT      Hugging Face mirror (default: https://huggingface.co)
+# GRAVITY_BASE_URL, GRAVITY_API_KEY  the server `click` asks and its API key (--server, --api-key win)
+# GRAVITY_CONFIG_DIR  where `click` remembers the remote servers you allowed (default:
+#                  ~/Library/Application Support/gravity)
 # GRAVITY_CLICK_DIRECT  tests and CI only: run the binary inside "Gravity Click.app" directly, as a
 #                  child of this shell, so macOS charges permissions to the terminal. Without it
 #                  `click` launches the app through LaunchServices, which gives it its own permissions.
@@ -46,8 +49,11 @@ usage() {
     echo "  repack   runs llama-gravity-repack with the args"
     echo "  run      gravity run NAME [--eval] [-- llama-server args]: download and serve a"
     echo "           published adapter on its base model; gravity run --list shows the names"
-    echo "  click    gravity click \"INSTRUCTION\" (macOS): ask a running Granite Vision server where to"
+    echo "  click    gravity click \"INSTRUCTION\" (macOS): ask a running vision server where to"
     echo "           click on a screenshot, show a red dot, click when you press Return (Esc cancels)"
+    echo "           --server URL (env GRAVITY_BASE_URL) and --api-key KEY (env GRAVITY_API_KEY) pick the"
+    echo "           server; every run sends a screenshot there, so a server on another machine is"
+    echo "           asked about once"
     echo "  version  prints the gravity version (also --version)"
     echo
     echo "Help for one command: gravity serve --help"
@@ -127,6 +133,63 @@ launch() {
     exec "$dir/$bin" "$@"
 }
 
+# server_origin URL: scheme://host:port of URL as gravity-click's serverOrigin() builds it (lower
+# case, port filled in for http and https), in $origin; $ohost is the bare host. Fails without a host.
+server_origin() {
+    case $1 in *://*) ;; *) return 1 ;; esac
+    scheme=$(printf '%s' "${1%%://*}" | tr '[:upper:]' '[:lower:]')
+    rest=${1#*://}
+    rest=${rest%%[/?#]*}
+    rest=${rest##*@}
+    case $rest in
+        '['*']'*) ohost=${rest#[}; ohost=${ohost%%]*}; port=${rest#*]}; port=${port#:} ;;
+        *) ohost=${rest%%:*}; port=; case $rest in *:*) port=${rest#*:} ;; esac ;;
+    esac
+    ohost=$(printf '%s' "$ohost" | tr '[:upper:]' '[:lower:]')
+    [ -n "$ohost" ] || return 1
+    if [ -z "$port" ]; then
+        case $scheme in http) port=80 ;; https) port=443 ;; esac
+    fi
+    case $ohost in *:*) origin="$scheme://[$ohost]${port:+:$port}" ;; *) origin="$scheme://$ohost${port:+:$port}" ;; esac
+}
+
+# click_consent ARGS: a server on another machine gets a screenshot of this screen on every run, so
+# ask once (stdin) and remember it. Reads the server and key the way gravity-click does (flags over
+# env); the app checks again, as it can be started without this wrapper.
+click_consent() {
+    url='' key=${GRAVITY_API_KEY-} cmp='' prev=''
+    for a in "$@"; do
+        case $prev in
+            url) url=$a; prev=; continue ;;
+            key) key=$a; prev=; continue ;;
+            skip2) prev=skip; continue ;;
+            skip) prev=; continue ;;
+        esac
+        case $a in
+            --server | --url) prev=url ;;
+            --api-key) prev=key ;;
+            --image | --result | --scale | --show | --profile | --preset) prev=skip ;;
+            --compare) cmp=1; prev=skip2 ;;
+        esac
+    done
+    [ -z "$cmp" ] || return 0
+    [ -n "$url" ] || url=${GRAVITY_BASE_URL:-http://127.0.0.1:9931}
+    # gravity-click fails these with its own message
+    server_origin "$url" || return 0
+    local_host "$ohost" && return 0
+    cfg=${GRAVITY_CONFIG_DIR:-$HOME/Library/Application Support/gravity}
+    if [ -n "$key" ] && [ "$scheme" = http ]; then
+        echo "gravity click: the API key and the screenshots go to $origin over plain http, not encrypted; use an https URL if you do not trust the network" >&2
+    fi
+    ! grep -qxF "$origin" "$cfg/remote-hosts" 2>/dev/null || return 0
+    echo "gravity click sends a screenshot of your screen to $origin on every run." >&2
+    echo "Type yes to allow this server (remembered in $cfg/remote-hosts):" >&2
+    ans=
+    read -r ans || ans=
+    [ "$ans" = yes ] || { echo "gravity click: not allowed; nothing sent" >&2; exit 1; }
+    (umask 077 && mkdir -p "$cfg" && echo "$origin" >>"$cfg/remote-hosts") || die "cannot write $cfg/remote-hosts"
+}
+
 # click ARGS: run "Gravity Click.app" through LaunchServices (`open`), so macOS gives it its own
 # Screen Recording / mouse-event permission under that name, whatever terminal this runs in.
 # `open` returns no exit code, so the app writes it to a file; wait for it, then copy the app's
@@ -141,6 +204,7 @@ click() {
     done
     [ -z "$help" ] || exec "$bin" --help
     [ -z "${GRAVITY_CLICK_DIRECT-}" ] || exec "$bin" "$@"
+    click_consent "$@"
     tmp=$(mktemp -d) || die "cannot create a temporary folder"
     # the app notices the folder is gone and quits, so Ctrl-C leaves no overlay behind
     trap 'rm -rf "$tmp"' EXIT
@@ -148,7 +212,14 @@ click() {
     trap 'exit 143' TERM
     : >"$tmp/out"
     : >"$tmp/err"
-    open -n -a "$app" --stdout "$tmp/out" --stderr "$tmp/err" --args --result "$tmp/rc" "$@" ||
+    # LaunchServices starts the app with a fresh environment: hand over ours with --env (the key stays out
+    # of the argument lists that `ps` shows to every user)
+    set -- --args --result "$tmp/rc" "$@"
+    for v in GRAVITY_BASE_URL GRAVITY_API_KEY GRAVITY_CONFIG_DIR; do
+        val=$(eval "printf %s \"\${$v-}\"")
+        [ -z "$val" ] || set -- --env "$v=$val" "$@"
+    done
+    open -n -a "$app" --stdout "$tmp/out" --stderr "$tmp/err" "$@" ||
         die "cannot launch $app"
     oo=0 eo=0
     i=0

@@ -7,9 +7,13 @@ set -eu
 [ "$(uname -s)" = Darwin ] || { echo "gravity click is macOS only; skipped"; exit 0; }
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d)
-spid=
-trap '[ -z "$spid" ] || { kill "$spid"; wait "$spid"; } 2>/dev/null || :; rm -rf "$t"' EXIT
+spid= rpid=
+trap '[ -z "$spid" ] || { kill "$spid"; wait "$spid"; } 2>/dev/null || :; [ -z "$rpid" ] || { kill "$rpid"; wait "$rpid"; } 2>/dev/null || :; rm -rf "$t"' EXIT
 pass=0
+skipped=0
+# never read or write the real settings folder; the caller's server and key do not count
+unset GRAVITY_BASE_URL GRAVITY_API_KEY
+export GRAVITY_CONFIG_DIR="$t/cfg/gravity"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { pass=$((pass + 1)); }
@@ -67,8 +71,9 @@ PY
 # GET /v1/models names the model in $t/model (default a Granite file name); requests must use the
 # matching profile's prompt, and the qwen one must switch thinking off
 cat >"$t/stub.py" <<'PY'
-import base64, http.server, json, struct, sys
+import base64, http.server, json, os, struct, sys
 d = sys.argv[1]
+bind = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
 PROMPTS = {
     "granite": 'Find the UI element for this instruction: "{q}". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.',
     "qwen": 'Where should I click to: "{q}"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.',
@@ -84,11 +89,18 @@ def model():
     except FileNotFoundError:
         return "granite-vision-5.0-4b-f16.gguf"
 class H(http.server.BaseHTTPRequestHandler):
+    def log_req(self):  # one line per request: method, path, the Authorization header ("-" if none)
+        open(d + "/reqs", "a").write("%s %s %s\n" % (self.command, self.path, self.headers.get("Authorization") or "-"))
     def do_GET(self):
+        self.log_req()
+        if os.path.exists(d + "/redirect"):  # a server that sends the client elsewhere
+            self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/leak" % s.server_port)
+            self.send_header("Content-Length", "0"); self.end_headers(); return
         out = json.dumps({"object": "list", "data": [{"id": model(), "object": "model"}]}).encode()
         self.send_response(200 if self.path == "/v1/models" else 404); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_POST(self):
+        self.log_req()
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         try:
             assert self.path == "/v1/chat/completions", self.path
@@ -121,7 +133,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
-s = http.server.HTTPServer(("127.0.0.1", 0), H)
+s = http.server.HTTPServer((bind, 0), H)
 open(d + "/port", "w").write(str(s.server_port))
 s.serve_forever()
 PY
@@ -519,6 +531,136 @@ ok
 "$bin" --help | grep -q 'Gravity Click' || fail "--help"
 ok
 
+# --- server, API key, remote consent ---
+# no screenshot of this Mac leaves it for a server the user did not allow; the key goes with the screenshot
+printf '%s' '[400, 400, 600, 600]' >"$t/reply"
+sv() {  # ARGS: dry run through the binary directly (no wrapper), JSON on stdout
+    GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --no-zoom --image "$t/wide.png" --scale 2 "$@" "the OK button" </dev/null
+}
+want_auth() {  # AUTH: the stub logged at least GET + POST, all with this Authorization header
+    awk -v w="$1" '{ sub(/^[A-Z]+ [^ ]+ /, ""); if ($0 != w) bad = 1 } END { exit bad || NR < 2 }' "$t/reqs" ||
+        fail "Authorization: wanted '$1', stub saw: $(cat "$t/reqs")"
+    ok
+}
+: >"$t/reqs"; sv --url "$stub" --api-key K1 >/dev/null; want_auth "Bearer K1"
+: >"$t/reqs"; GRAVITY_API_KEY=K2 sv --url "$stub" >/dev/null; want_auth "Bearer K2"
+: >"$t/reqs"; GRAVITY_API_KEY=K2 sv --url "$stub" --api-key K1 >/dev/null; want_auth "Bearer K1"  # flag beats env
+: >"$t/reqs"; sv --url "$stub" >/dev/null; want_auth "-"
+: >"$t/reqs"; GRAVITY_API_KEY= sv --url "$stub" >/dev/null; want_auth "-"  # empty env = unset
+# --server is --url; GRAVITY_BASE_URL when no flag; a flag beats it; trailing / and /v1 are dropped
+want=$(sv --url "$stub")
+[ "$(sv --server "$stub")" = "$want" ] || fail "--server differs from --url"
+[ "$(GRAVITY_BASE_URL=$stub sv)" = "$want" ] || fail "GRAVITY_BASE_URL not used"
+[ "$(GRAVITY_BASE_URL=http://127.0.0.1:1 sv --server "$stub")" = "$want" ] || fail "--server did not beat GRAVITY_BASE_URL"
+for u in "$stub/" "$stub/v1" "$stub/v1/" "$stub//v1//"; do
+    [ "$(sv --server "$u")" = "$want" ] || fail "--server '$u' not normalised"
+    [ "$(GRAVITY_BASE_URL=$u sv)" = "$want" ] || fail "GRAVITY_BASE_URL '$u' not normalised"
+done
+ok
+# the real path (`open`) starts the app with a fresh environment: the wrapper hands the env on
+: >"$t/reqs"
+GRAVITY_API_KEY=K3 GRAVITY_BASE_URL=$stub "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" "the OK button" </dev/null >/dev/null ||
+    fail "open path with env"
+want_auth "Bearer K3"
+# a redirect must not take the screenshot or the key to another host: not followed
+touch "$t/redirect"; : >"$t/reqs"
+rc=0
+sv --url "$stub" --api-key K1 >/dev/null 2>"$t/err" || rc=$?
+rm "$t/redirect"
+[ "$rc" = 2 ] && grep -q 'HTTP 302' "$t/err" && ! grep -q /leak "$t/reqs" || fail "redirect: rc $rc $(cat "$t/err") $(cat "$t/reqs")"
+ok
+# --help and --compare never ask
+GRAVITY_BASE_URL=http://203.0.113.5 "$t/pkg/bin/gravity" click --help </dev/null | grep -q '^usage: gravity click' || fail "--help with a remote server"
+ok
+GRAVITY_BASE_URL=http://203.0.113.5 "$t/pkg/bin/gravity" click --compare "$t/square.png" "$t/square.png" </dev/null >/dev/null 2>&1 || fail "--compare with a remote server"
+ok
+# loopback never asks and never touches the settings folder (every loopback run above went through here)
+[ ! -e "$GRAVITY_CONFIG_DIR" ] || fail "loopback runs created $GRAVITY_CONFIG_DIR"
+for u in http://127.0.0.1:1 http://localhost:1 "http://[::1]:1"; do
+    rc=0
+    "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --server "$u" x </dev/null 2>"$t/err" || rc=$?
+    [ "$rc" = 2 ] && grep -q 'no server at' "$t/err" && ! grep -q 'Type yes' "$t/err" || fail "$u: rc $rc $(cat "$t/err")"
+done
+[ ! -e "$GRAVITY_CONFIG_DIR" ] || fail "loopback runs created $GRAVITY_CONFIG_DIR"
+ok
+
+# A server that is not this machine: the stub listens on the LAN address of this Mac.
+lan=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || :)
+if [ -n "$lan" ]; then
+    mkdir "$t/r"
+    printf '%s' '[400, 400, 600, 600]' >"$t/r/reply"
+    python3 "$t/stub.py" "$t/r" "$lan" &
+    rpid=$!
+    for _ in $(seq 50); do [ -s "$t/r/port" ] && break; sleep 0.1; done
+    [ -s "$t/r/port" ] && curl -sS -m 3 -o /dev/null "http://$lan:$(cat "$t/r/port")/v1/models" || lan=
+fi
+if [ -z "$lan" ]; then
+    echo "SKIP: no non-loopback address (ipconfig getifaddr en0/en1) or the stub is not reachable on it; 12 remote checks skipped"
+    skipped=12
+else
+    remote=http://$lan:$(cat "$t/r/port")
+    rgc() {  # ARGS: wrapper (the `open` path) dry run against the remote stub
+        "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --scale 2 "$@" "the OK button"
+    }
+    : >"$t/r/reqs"
+    # 1. the app alone, no consent: exit 2, nothing sent (also with --image: the image leaves too)
+    rc=0
+    "$bin" --dry-run --image "$t/wide.png" --server "$remote" x </dev/null 2>"$t/err" || rc=$?
+    [ "$rc" = 2 ] && grep -qF "screenshots would go to $remote; run gravity click once in a terminal to allow it (or add it to $GRAVITY_CONFIG_DIR/remote-hosts)" "$t/err" ||
+        fail "app without consent: rc $rc $(cat "$t/err")"
+    [ ! -s "$t/r/reqs" ] || fail "app without consent sent: $(cat "$t/r/reqs")"
+    ok
+    # 2. wrapper, answer other than yes / EOF: exit 1, nothing sent, nothing remembered
+    for ans in no YES "yes please" ""; do
+        rc=0
+        printf '%s\n' "$ans" | rgc --server "$remote" >/dev/null 2>"$t/err" || rc=$?
+        [ "$rc" = 1 ] && grep -q 'not allowed; nothing sent' "$t/err" || fail "answer '$ans': rc $rc $(cat "$t/err")"
+    done
+    rc=0
+    rgc --server "$remote" </dev/null >/dev/null 2>"$t/err" || rc=$?
+    [ "$rc" = 1 ] && grep -q 'not allowed; nothing sent' "$t/err" || fail "no terminal: rc $rc $(cat "$t/err")"
+    [ ! -s "$t/r/reqs" ] && [ ! -e "$GRAVITY_CONFIG_DIR" ] || fail "declined, but sent or remembered: $(cat "$t/r/reqs")"
+    ok
+    # 3. yes: the exact prompt, the entry (file 600, folder 700), and the run goes on
+    rc=0
+    out=$(echo yes | rgc --server "$remote" 2>"$t/err") || rc=$?
+    [ "$rc" = 0 ] && [ -s "$t/r/reqs" ] || fail "answer yes: rc $rc $(cat "$t/err")"
+    [ "$(cat "$t/err")" = "gravity click sends a screenshot of your screen to $remote on every run.
+Type yes to allow this server (remembered in $GRAVITY_CONFIG_DIR/remote-hosts):" ] || fail "prompt text: $(cat "$t/err")"
+    [ "$(cat "$GRAVITY_CONFIG_DIR/remote-hosts")" = "$remote" ] || fail "entry: $(cat "$GRAVITY_CONFIG_DIR/remote-hosts")"
+    [ "$(stat -f %Lp "$GRAVITY_CONFIG_DIR/remote-hosts")" = 600 ] && [ "$(stat -f %Lp "$GRAVITY_CONFIG_DIR")" = 700 ] || fail "modes"
+    ok
+    # 4. with the entry: no prompt, also for spellings of the same server; the app alone runs too
+    for u in "$remote" "$remote/" "$remote/v1" "HTTP://$lan:${remote##*:}" "http://user@$lan:${remote##*:}"; do
+        rc=0
+        rgc --server "$u" </dev/null >/dev/null 2>"$t/err" || rc=$?
+        [ "$rc" = 0 ] && ! grep -q 'Type yes' "$t/err" || fail "$u with entry: rc $rc $(cat "$t/err")"
+    done
+    "$bin" --dry-run --image "$t/wide.png" --server "$remote" x </dev/null >/dev/null || fail "app with entry"
+    [ "$(wc -l <"$GRAVITY_CONFIG_DIR/remote-hosts")" -eq 1 ] || fail "entry written twice"
+    ok
+    # 5. a consent is for one scheme://host:port
+    rc=0
+    rgc --server "http://$lan:1" </dev/null >/dev/null 2>"$t/err" || rc=$?
+    [ "$rc" = 1 ] && grep -q 'Type yes' "$t/err" || fail "other port: rc $rc $(cat "$t/err")"
+    rc=0
+    "$bin" --dry-run --image "$t/wide.png" --server "https://$lan:${remote##*:}" x </dev/null 2>"$t/err" || rc=$?
+    [ "$rc" = 2 ] && grep -q 'screenshots would go to https://' "$t/err" || fail "other scheme: rc $rc $(cat "$t/err")"
+    ok
+    # 6. GRAVITY_BASE_URL decides too; the key travels, and plain http with a key is called out
+    : >"$t/r/reqs"
+    GRAVITY_BASE_URL=$remote GRAVITY_API_KEY=K4 rgc </dev/null >/dev/null 2>"$t/err" || fail "remote via env: $(cat "$t/err")"
+    cp "$t/r/reqs" "$t/reqs"
+    want_auth "Bearer K4"
+    grep -q 'plain http' "$t/err" || fail "no plain http warning: $(cat "$t/err")"
+    ok
+    rgc --server "$remote" </dev/null >/dev/null 2>"$t/err" || fail "remote without key"
+    ! grep -q 'plain http' "$t/err" || fail "plain http warning without a key"
+    ok
+    GRAVITY_BASE_URL=http://203.0.113.5:9 rgc --server "$remote" </dev/null >/dev/null 2>"$t/err" || fail "--server vs env: $(cat "$t/err")"
+    ok
+fi
+
 # the overlay path (--show) never clicks: with --image it needs no permission and exits by itself.
 # Opt-in only because it flashes a red dot on the screen: SHOW=1 bash scripts/test-gravity-click.sh
 if [ -n "${SHOW:-}" ]; then
@@ -541,4 +683,4 @@ if [ -n "${SHOW:-}" ]; then
 fi
 
 [ ! -e "$t/bad" ] || fail "bad requests: $(cat "$t/bad")"
-echo "gravity click: $pass/$pass passed"
+echo "gravity click: $pass/$pass passed ($skipped skipped)"
