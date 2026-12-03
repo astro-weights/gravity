@@ -41,6 +41,7 @@ usage() {
     echo
     echo "commands:"
     echo "  serve    runs llama-server with the args"
+    echo "           a --host beyond this machine needs --api-key; /slots and the web UI are then off"
     echo "  cli      runs llama-cli with the args"
     echo "  repack   runs llama-gravity-repack with the args"
     echo "  run      gravity run NAME [--eval] [-- llama-server args]: download and serve a"
@@ -52,10 +53,77 @@ usage() {
     echo "Help for one command: gravity serve --help"
 }
 
+# local_host HOST: loopback address, localhost or a unix socket (an empty entry is skipped by llama-server)
+local_host() {
+    case $1 in
+        '' | localhost | ::1 | '[::1]' | *.sock) return 0 ;;
+        *[!0-9.]*) return 1 ;;
+        127.*.*.*) return 0 ;;
+    esac
+    return 1
+}
+
+# server_guard ARGS: for llama-server. A --host beyond this machine needs an API key, else exit 2.
+# With a key, /slots (shows prompts) and the web UI are off unless the user chose; the flags to
+# add are left in $guard_add. Flag spellings and env names are from common/arg.cpp (it also
+# reads `_` as `-` in option names, hence the `?`). --help and --version pass through.
+server_guard() {
+    guard_add=
+    host=${LLAMA_ARG_HOST-}
+    key=${LLAMA_API_KEY:+1}${LLAMA_ARG_API_KEY_FILE:+1}
+    slots=${LLAMA_ARG_ENDPOINT_SLOTS:+1}
+    ui=${LLAMA_ARG_UI:+1}
+    prev=
+    for a in "$@"; do
+        case $a in -h | --help | --version) return 0 ;; esac
+        case $prev in
+            host) host=$a ;;
+            key) [ -z "$a" ] || key=1 ;;
+        esac
+        prev=
+        case $a in
+            --host) prev=host ;;
+            --host=*) host=${a#*=} ;;
+            --api?key | --api?key?file) prev=key ;;
+            --api?key=* | --api?key?file=*) [ -z "${a#*=}" ] || key=1 ;;
+            --slots | --no?slots) slots=1 ;;
+            --ui | --webui | --no?ui | --no?webui) ui=1 ;;
+        esac
+    done
+    remote=
+    rest=$(printf '%s' "$host" | tr -d ' ')
+    while [ -n "$rest" ]; do
+        h=${rest%%,*}
+        case $rest in *,*) rest=${rest#*,} ;; *) rest= ;; esac
+        local_host "$h" || remote=1
+    done
+    [ -n "$remote" ] || return 0
+    if [ -z "$key" ]; then
+        echo "gravity: --host $host lets other machines reach this server; add --api-key KEY (or --api-key-file FILE, or LLAMA_API_KEY). Guide: https://astro-weights.dev/gravity/docs/how-to/host/" >&2
+        exit 2
+    fi
+    off=
+    if [ -z "$slots" ]; then
+        guard_add="--no-slots"
+        off="/slots (add --slots to turn it on)"
+    fi
+    if [ -z "$ui" ]; then
+        guard_add="$guard_add --no-webui"
+        off="${off:+$off and }the web UI (add --webui to turn it on)"
+    fi
+    [ -z "$off" ] || echo "gravity: --host $host is not this machine, so I turned off $off" >&2
+    return 0
+}
+
 launch() {
     [ -x "$dir/$1" ] || die "$dir/$1 not found; reinstall gravity"
     bin=$1
     shift
+    if [ "$bin" = llama-server ]; then
+        server_guard "$@"
+        # shellcheck disable=SC2086 # guard_add is fixed flag words
+        [ -z "$guard_add" ] || set -- $guard_add "$@"
+    fi
     exec "$dir/$bin" "$@"
 }
 
@@ -163,6 +231,10 @@ run_model() {
             *) echo "gravity run: unknown option '$1' (llama-server args go after --)" >&2; exit 2 ;;
         esac
     done
+    # before any download; launch checks again, then finds the flags already there
+    server_guard "$@"
+    # shellcheck disable=SC2086 # guard_add is fixed flag words
+    [ -z "$guard_add" ] || set -- $guard_add "$@"
     row=$(rows | awk -F '\t' -v n="$want" '$1 == n')
     if [ -z "$row" ]; then
         echo "gravity run: no model named '$want'. Names:" >&2

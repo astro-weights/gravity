@@ -4,6 +4,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+### Changed
+
+- `gravity serve` and `gravity run` refuse to start llama-server on a `--host` beyond this machine (anything but 127.x, localhost, ::1 or a `.sock` path) unless an API key is set (`--api-key`, `--api-key-file` or `LLAMA_API_KEY`); with a key they turn `/slots` and the web UI off unless you pass `--slots` or `--webui`. Loopback launches are unchanged.
+
 ## [0.1.6] - 2026-12-03
 
 Tag `gravity-v0.1.6`. Based on llama.cpp v1.0.0 (`b1b770d90`), same as 0.1.5.

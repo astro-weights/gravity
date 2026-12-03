@@ -150,4 +150,97 @@ gr bogus 2>/dev/null || rc=$?
 [ "$rc" = 2 ] || fail "bogus: rc $rc"
 ok
 
+# serve guard: a --host beyond this machine needs an API key; then /slots and the web UI go off
+hasnt() { grep -qxF -- "$1" "$t/args" && fail "llama-server args have '$1': $(tr '\n' ' ' <"$t/args")"; return 0; }
+refused() { # args...: exit 2, message on stderr, stub not run
+    rm -f "$t/args"
+    rc=0
+    gr "$@" 2>"$t/err" || rc=$?
+    [ "$rc" = 2 ] && grep -q 'other machines reach this server' "$t/err" && grep -q -- '--api-key' "$t/err" || fail "not refused: $* rc $rc $(cat "$t/err")"
+    [ -e "$t/args" ] && fail "stub ran: $*"
+    return 0
+}
+# with VAR=value CMD...: CMD with VAR set, in a subshell (an assignment before a function call can persist in sh)
+# shellcheck disable=SC2163 # $1 is NAME=VALUE, exported as given
+with() { ( export "$1"; shift; "$@" ); }
+same() { # args...: stub gets exactly these, nothing on stderr
+    gr serve "$@" 2>"$t/err"
+    [ "$(tr '\n' ' ' <"$t/args")" = "$* " ] || fail "serve $*: $(tr '\n' ' ' <"$t/args")"
+    [ ! -s "$t/err" ] || fail "serve $*: stderr $(cat "$t/err")"
+}
+same -m x.gguf
+same --host 127.0.0.1 --port 1
+same --host localhost
+same --host ::1
+same --host '[::1]'
+same --host /tmp/x.sock
+same --host 127.0.0.2,localhost
+same --host 0.0.0.0 --help
+same --host 0.0.0.0 --version
+ok
+refused serve --host 0.0.0.0
+refused serve --host=0.0.0.0
+refused serve --host ::
+refused serve --host 192.168.1.5
+refused serve --host example.org
+refused serve --host 127.0.0.1,0.0.0.0
+refused serve --host 127.1.2.3evil.com
+refused serve --host 0.0.0.0 --api-key ''
+refused serve --host 0.0.0.0 --api-key=
+with LLAMA_ARG_HOST=0.0.0.0 refused serve
+with LLAMA_ARG_HOST=0.0.0.0 with LLAMA_API_KEY= refused serve
+ok
+# last --host wins; the command line beats LLAMA_ARG_HOST
+refused serve --host 127.0.0.1 --host 0.0.0.0
+with LLAMA_ARG_HOST=0.0.0.0 same --host 127.0.0.1
+same --host 0.0.0.0 --host 127.0.0.1 -m x.gguf
+ok
+# remote with a key: --no-slots --no-webui in front, user args kept, one stderr line
+gr serve --host 0.0.0.0 --api-key k -m x.gguf 2>"$t/err"
+[ "$(tr '\n' ' ' <"$t/args")" = "--no-slots --no-webui --host 0.0.0.0 --api-key k -m x.gguf " ] || fail "key: $(tr '\n' ' ' <"$t/args")"
+[ "$(wc -l <"$t/err" | tr -d ' ')" = 1 ] && grep -q -- '--slots' "$t/err" && grep -q -- '--webui' "$t/err" || fail "notice: $(cat "$t/err")"
+ok
+gr serve --host=0.0.0.0 --api-key=k 2>/dev/null
+has --no-slots && has --no-webui
+gr serve --host 0.0.0.0 --api-key-file "$t/catalog.tsv" 2>/dev/null
+has --no-slots && has --no-webui
+gr serve --host 0.0.0.0 --api_key k 2>/dev/null
+has --no-slots && has --no-webui
+with LLAMA_API_KEY=k gr serve --host 0.0.0.0 2>/dev/null
+has --no-slots && has --no-webui
+with LLAMA_ARG_HOST=0.0.0.0 with LLAMA_API_KEY=k gr serve 2>/dev/null
+has --no-slots && has --no-webui
+with LLAMA_ARG_HOST=0.0.0.0 with LLAMA_ARG_API_KEY_FILE=f gr serve 2>/dev/null
+has --no-slots && has --no-webui
+ok
+# the user's own choice stays
+gr serve --host 0.0.0.0 --api-key k --slots 2>"$t/err"
+hasnt --no-slots && has --slots && has --no-webui
+grep -q '/slots' "$t/err" && fail "notice names /slots: $(cat "$t/err")"
+gr serve --host 0.0.0.0 --api-key k --no-slots 2>/dev/null
+[ "$(grep -cx -- --no-slots "$t/args")" = 1 ] || fail "two --no-slots"
+gr serve --host 0.0.0.0 --api-key k --webui 2>/dev/null
+hasnt --no-webui && has --webui && has --no-slots
+gr serve --host 0.0.0.0 --api-key k --ui 2>/dev/null
+hasnt --no-webui
+gr serve --host 0.0.0.0 --api-key k --no-ui 2>/dev/null
+hasnt --no-webui
+with LLAMA_ARG_ENDPOINT_SLOTS=1 gr serve --host 0.0.0.0 --api-key k 2>/dev/null
+hasnt --no-slots && has --no-webui
+with LLAMA_ARG_UI=1 gr serve --host 0.0.0.0 --api-key k 2>/dev/null
+hasnt --no-webui && has --no-slots
+gr serve --host 0.0.0.0 --api-key k --slots --webui 2>"$t/err"
+[ ! -s "$t/err" ] || fail "both chosen: stderr $(cat "$t/err")"
+ok
+# gravity run: the guard fires before any download, and applies to the catalog launch
+rm -rf "$t/cache"
+refused run tiny -- --host 0.0.0.0
+[ -e "$t/cache" ] && fail "run downloaded before the guard"
+gr run tiny -- --host 0.0.0.0 --api-key k 2>"$t/err"
+has --no-slots && has --no-webui && has --lora && has --host && has --api-key
+[ "$(grep -c 'turned off' "$t/err")" = 1 ] || fail "run notice: $(cat "$t/err")"
+gr run tiny 2>/dev/null
+hasnt --no-slots
+ok
+
 echo "gravity run: $pass checks passed"
