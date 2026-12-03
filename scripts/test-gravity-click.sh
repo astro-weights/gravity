@@ -479,7 +479,7 @@ sys.exit(bad)
 PY
     ok
 fi
-for args in "--profile granite --preset fast" "--profile granite --preset balanced" "--preset turbo"; do
+for args in "--profile granite --preset fast" "--profile granite --preset balanced" "--profile granite --preset precise" "--preset turbo"; do
     rc=0
     # shellcheck disable=SC2086
     "$bin" $args --dry-run --image "$t/wide.png" --url "$stub" x >/dev/null 2>&1 || rc=$?

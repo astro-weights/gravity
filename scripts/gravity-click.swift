@@ -168,8 +168,7 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
   --show SECONDS   show the red dot that long, then exit; never clicks
   --zoom, --no-zoom
                    ask a second time on a zoomed-in crop around the first answer (more precise
-                   on small targets, about twice as slow), or ask once. Default: on for Granite,
-                   off for Qwen
+                   on small targets, about twice as slow), or ask once. Default: on
   --profile NAME   granite or qwen: how the model is asked and read (default: from the
                    server's model name)
   --preset NAME    qwen only, speed vs accuracy (M3 Pro): fast (default, about 8 s a click),
@@ -326,6 +325,8 @@ let profile: Profile = {
         let id = ((models?["data"] as? [[String: Any]])?.first?["id"] as? String ?? "").lowercased()
         name = PROFILES.first { $0.name != "granite" && id.contains($0.name) }?.name ?? "granite"
     }
+    // presets are Qwen's: any --preset with Granite is a mistake, not a no-op
+    if presetName != nil && name == "granite" { fail(2, "--preset is for Qwen only") }
     let presets = PROFILES.filter { $0.name == name }
     guard let p = presetName.map({ n in presets.first { $0.preset == n } }) ?? presets.first
     else { fail(2, "no \(presetName!) preset for \(name)") }

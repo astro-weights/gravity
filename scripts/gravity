@@ -112,8 +112,9 @@ rows() {
 }
 
 list() {
-    rows | while IFS=$tab read -r name _ _ _ bb _ _ _ _ ab _ _ card; do
-        printf '%-20s %s base + %s adapter  %s\n' "$name" "$(gb "$bb")" "$(gb "$ab")" "$card"
+    rows | while IFS=$tab read -r name _ _ _ bb _ _ _ af ab _ _ card; do
+        case $af in mmproj*) kind="image projector" ;; *) kind=adapter ;; esac
+        printf '%-20s %s base + %s %s  %s\n' "$name" "$(gb "$bb")" "$(gb "$ab")" "$kind" "$card"
     done
 }
 
@@ -180,15 +181,26 @@ EOF
         prev=$a
     done
     echo "Model: $bf (sha256 $bs)" >&2
-    if [ -n "$eval_mode" ]; then
-        echo "Adapter: $af (sha256 $as), eval mode: strength 0 until a request sets it" >&2
-    else
-        echo "Adapter: $af (sha256 $as), strength 1" >&2
-    fi
+    # the second file is a LoRA adapter, or for a vision model its image projector (file name mmproj*;
+    # checked by sha256 above, llama-server has no pin flag for it)
+    case $af in
+        mmproj*)
+            [ -z "$eval_mode" ] || die "--eval needs an adapter; $want has none"
+            echo "Image projector: $af (sha256 $as)" >&2
+            set -- --mmproj "$adapter" "$@"
+            ;;
+        *)
+            if [ -n "$eval_mode" ]; then
+                echo "Adapter: $af (sha256 $as), eval mode: strength 0 until a request sets it" >&2
+            else
+                echo "Adapter: $af (sha256 $as), strength 1" >&2
+            fi
+            set -- --lora "$adapter" --lora-sha256 "$as" ${eval_mode:+--eval-mode} "$@"
+            ;;
+    esac
     echo "Open http://127.0.0.1:$port in a browser, or send OpenAI chat requests there" >&2
     # shellcheck disable=SC2086 # flags is a list of llama-server options from the catalog
-    launch llama-server -m "$base" --model-sha256 "$bs" --lora "$adapter" --lora-sha256 "$as" \
-        $flags ${eval_mode:+--eval-mode} "$@"
+    launch llama-server -m "$base" --model-sha256 "$bs" $flags "$@"
 }
 
 case "${1-}" in
