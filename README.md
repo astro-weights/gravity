@@ -25,48 +25,61 @@ Based on llama.cpp v1.0.0, see [UPSTREAM.md](UPSTREAM.md). Upstream README: [REA
 
 ## Download
 
-Release [gravity-v0.1.5](https://github.com/astro-weights/gravity/releases/tag/gravity-v0.1.5) has one prebuilt package, for macOS on Apple silicon (arm64). On other platforms, build from source (see the docs below).
+Release [gravity-v0.1.6](https://github.com/astro-weights/gravity/releases/tag/gravity-v0.1.6) has two prebuilt packages: macOS on Apple silicon (arm64) and Linux x86_64. The Linux package is new in 0.1.6 and runs on the CPU only (no GPU backend); `gravity click` is macOS only. On other platforms, build from source (see the docs below).
 
-With [Homebrew](https://brew.sh/), install it from the astro-weights tap:
+On a Mac with [Homebrew](https://brew.sh/), install it from the astro-weights tap:
 
 ```bash
 brew install astro-weights/tap/gravity
 ```
 
-Or use the install script. It needs no `sudo`, puts the `gravity` command in `~/.local/bin` and the binaries it runs in `~/.local/libexec/gravity`:
+Or use the install script (macOS arm64 only). It needs no `sudo`, puts the `gravity` command in `~/.local/bin` and the binaries it runs in `~/.local/libexec/gravity`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/astro-weights/gravity/main/scripts/install.sh | sh
 ```
 
-To install by hand instead, download the tarball and its checksum file into one folder, then check the tarball against the checksum:
+To install by hand instead, download the tarball for your platform and its checksum file into one folder, then check the tarball against the checksum. macOS arm64:
 
 ```bash
-curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.5/gravity-0.1.5-macos-arm64.tar.gz
-curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.5/gravity-0.1.5-macos-arm64.tar.gz.sha256
-shasum -a 256 -c gravity-0.1.5-macos-arm64.tar.gz.sha256
+curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.6/gravity-0.1.6-macos-arm64.tar.gz
+curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.6/gravity-0.1.6-macos-arm64.tar.gz.sha256
+shasum -a 256 -c gravity-0.1.6-macos-arm64.tar.gz.sha256
 ```
 
-A match prints `gravity-0.1.5-macos-arm64.tar.gz: OK`. The expected sha256 is `b38ff0a954c93b80f726ee7f3490eb65afe1465a1967cb6002fe077dec05eca5`.
-
-Unpack it and check the server's options:
+Linux x86_64:
 
 ```bash
-tar -xzf gravity-0.1.5-macos-arm64.tar.gz
-cd gravity-0.1.5-macos-arm64
+curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.6/gravity-0.1.6-linux-x86_64.tar.gz
+curl -LO https://github.com/astro-weights/gravity/releases/download/gravity-v0.1.6/gravity-0.1.6-linux-x86_64.tar.gz.sha256
+sha256sum -c gravity-0.1.6-linux-x86_64.tar.gz.sha256
+```
+
+A match prints the file name followed by `OK`. The expected sha256 values:
+
+| Package | sha256 |
+|---|---|
+| `gravity-0.1.6-macos-arm64.tar.gz` | `c3a7037476fc2907a0befc60d129a42ea743125f586ba600fee7dafc2509aff0` |
+| `gravity-0.1.6-linux-x86_64.tar.gz` | `eebe01f552271bc481dd609481abd06e8a1b6890c96638b822c7e94891469997` |
+
+Unpack it and check the server's options (use `linux-x86_64` in place of `macos-arm64` on Linux):
+
+```bash
+tar -xzf gravity-0.1.6-macos-arm64.tar.gz
+cd gravity-0.1.6-macos-arm64
 bin/gravity serve --help
 ```
 
-The build is unsigned and not notarized. Files fetched with `curl` run as they are. A file downloaded in a browser gets macOS's quarantine flag, and Gatekeeper blocks the binaries until you clear it. Run this in the folder that holds the unpacked directory:
+The macOS build is not notarized. Files fetched with `curl` run as they are. A file downloaded in a browser gets macOS's quarantine flag, and Gatekeeper blocks the binaries until you clear it. Run this in the folder that holds the unpacked directory:
 
 ```bash
-xattr -dr com.apple.quarantine gravity-0.1.5-macos-arm64
+xattr -dr com.apple.quarantine gravity-0.1.6-macos-arm64
 ```
 
-The tarball has a build attestation from this repository's release workflow. To check it, install the [GitHub CLI](https://cli.github.com/) and run:
+Each tarball has a build attestation from this repository's release workflow. To check it, install the [GitHub CLI](https://cli.github.com/) and run:
 
 ```bash
-gh attestation verify gravity-0.1.5-macos-arm64.tar.gz -R astro-weights/gravity
+gh attestation verify gravity-0.1.6-macos-arm64.tar.gz -R astro-weights/gravity
 ```
 
 ## Quickstart
@@ -77,7 +90,7 @@ Run one of our published adapters on its base model:
 gravity run gemma-4-e4b-terse -- --port 8080
 ```
 
-`gravity run` downloads the base model and the adapter from Hugging Face at fixed commits, checks each file's sha256 before using it, and serves them with the adapter on at strength 1. This one is 5.0 GB of base model plus a 0.4 MB adapter ([model card](https://huggingface.co/glitch401/gemma-4-E4B-terse)). `gravity run --list` shows every name with its sizes and card. Read the card before you rely on an adapter. Downloads stay in `~/Library/Caches/gravity` (`GRAVITY_CACHE` sets another folder), and an interrupted download resumes. `--eval` starts eval mode instead: strength 0 until a request sets `lora`, and a receipt on every answer. Arguments after `--` go to `llama-server`. `gravity run` is in the macOS package since 0.1.5.
+`gravity run` downloads the base model and the adapter from Hugging Face at fixed commits, checks each file's sha256 before using it, and serves them with the adapter on at strength 1. This one is 5.0 GB of base model plus a 0.4 MB adapter ([model card](https://huggingface.co/glitch401/gemma-4-E4B-terse)). `gravity run --list` shows every name with its sizes and card. Read the card before you rely on an adapter. Downloads stay in `~/Library/Caches/gravity` on macOS and `$XDG_CACHE_HOME/gravity` (default `~/.cache/gravity`) on Linux (`GRAVITY_CACHE` sets another folder), and an interrupted download resumes. `--eval` starts eval mode instead: strength 0 until a request sets `lora`, and a receipt on every answer. Arguments after `--` go to `llama-server`. `gravity run` is in the macOS package since 0.1.5 and in the Linux package since 0.1.6.
 
 Or run any GGUF model. `gravity serve` passes its arguments to `llama-server`, and `gravity cli` to `llama-cli`.
 
@@ -106,7 +119,7 @@ To pin the files by hand and switch the adapter per request, see the [Quickstart
 
 ### Click on screen (macOS)
 
-On `main`, not in a release yet (0.1.5 does not have it). `gravity click` takes a screenshot of your main display, asks a running Granite Vision or Qwen3.5-4B server where the thing you describe is, and shows a red dot there. Press Return to click on the dot. Esc, any other key or 60 s without a key cancels. It never starts a server, so start one first:
+Since 0.1.6. `gravity click` takes a screenshot of your main display, asks a running Granite Vision or Qwen3.5-4B server where the thing you describe is, and shows a red dot there. Press Return to click on the dot. Esc, any other key or 60 s without a key cancels. It never starts a server, so start one first:
 
 ```bash
 gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
@@ -120,8 +133,8 @@ It picks a profile from the model name the server reports. Qwen takes `--preset 
 Full documentation: <https://astro-weights.dev/gravity/docs/>
 
 - [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/)
-- [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/) (macOS, next release)
-- [Install on a Mac](https://astro-weights.dev/gravity/docs/how-to/install/)
+- [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/) (macOS)
+- [Install](https://astro-weights.dev/gravity/docs/how-to/install/) (macOS, Linux x86_64)
 - [Build from source](https://astro-weights.dev/gravity/docs/how-to/build/)
 - [Evaluate an adapter](https://astro-weights.dev/gravity/docs/how-to/evaluate-adapter/) with astro-weights
 - [Stream MoE experts](https://astro-weights.dev/gravity/docs/how-to/stream-moe-experts/) (experimental)
