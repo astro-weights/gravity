@@ -22,26 +22,39 @@ import Foundation
 // ---- model <-> screen mapping: all tunables live here --------------------------------------------
 let FRAME = 1000.0  // the model answers in 0...FRAME, x first
 /// What a model family is asked and how its answer reads (Research's validated settings). Picked from
-/// the server's model name (GET /v1/models: "qwen" in it -> qwen, else granite) unless --profile.
+/// the server's model name (GET /v1/models: "qwen" in it -> qwen, else granite) unless --profile;
+/// --preset picks among a profile's presets, the first listed is its default.
 struct Profile {
     let name: String
+    let preset: String     // fast, balanced or precise (Qwen); the first listed for a name is its default
     let prompt: String     // {q} = the instruction; sent after the image, no system message
     let numbers: Int       // 4: box [x1, y1, x2, y2], click at its centre; 2: point (x, y)
     let tall169: Bool      // tall-screen y rule, measured on Granite only
     let zoom: Bool         // default when neither --zoom nor --no-zoom is given
-    let zoomFraction: Double  // zoom crop: this fraction of the screenshot's width and height
+    let zoomFraction: Double  // zoom crop: this fraction of the screenshot's width and height, upscaled
+    let zoomNative: Double?   // instead: a crop this many pixels square of the full-size screenshot,
+    let zoomMagnify: Int      // sent this many times larger (LANCZOS), 1 = native size
     let maxSide: Double?   // longest side sent; bigger screenshots are scaled down (LANCZOS)
     let noThinking: Bool   // chat template kwarg enable_thinking=false, else the reply is reasoning
 }
 let PROFILES = [
     // Granite Vision 5.0 (+ g1 adapter): Research VG0/a33u
-    Profile(name: "granite",
+    Profile(name: "granite", preset: "precise",
             prompt: "Find the UI element for this instruction: \"{q}\". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.",
-            numbers: 4, tall169: true, zoom: true, zoomFraction: 0.33, maxSide: nil, noThinking: false),
-    // Qwen3.5-4B zero-shot: Research GB1b (ScreenSpot-Pro 0.541; with a50u zoom 0.671)
-    Profile(name: "qwen",
+            numbers: 4, tall169: true, zoom: true, zoomFraction: 0.33, zoomNative: nil, zoomMagnify: 1, maxSide: nil, noThinking: false),
+    // Qwen3.5-4B zero-shot: Research GB1b/GB1d/GB1e. Times per click on an M3 Pro, 3024x1964 screen.
+    // fast (default, c1280.n1024): pass 1 at 1280 px, then a 1024 px native crop. ScreenSpot-Pro 0.523, ~8.3 s
+    Profile(name: "qwen", preset: "fast",
             prompt: "Where should I click to: \"{q}\"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.",
-            numbers: 2, tall169: false, zoom: true, zoomFraction: 0.5, maxSide: 3200, noThinking: true),
+            numbers: 2, tall169: false, zoom: true, zoomFraction: 0.5, zoomNative: 1024, zoomMagnify: 1, maxSide: 1280, noThinking: true),
+    // balanced (c1920.r512x2): pass 1 at 1920 px, then a 512 px crop magnified 2x. 0.609, ~13.7 s
+    Profile(name: "qwen", preset: "balanced",
+            prompt: "Where should I click to: \"{q}\"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.",
+            numbers: 2, tall169: false, zoom: true, zoomFraction: 0.5, zoomNative: 512, zoomMagnify: 2, maxSide: 1920, noThinking: true),
+    // precise (a50u): pass 1 up to 3200 px, then half the screen upscaled to the sent size. 0.671, ~40.6 s
+    Profile(name: "qwen", preset: "precise",
+            prompt: "Where should I click to: \"{q}\"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.",
+            numbers: 2, tall169: false, zoom: true, zoomFraction: 0.5, zoomNative: nil, zoomMagnify: 1, maxSide: 3200, noThinking: true),
 ]
 let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // stale-dot check: before clicking, this many points around the dot are captured again and compared
@@ -159,6 +172,8 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
                    off for Qwen
   --profile NAME   granite or qwen: how the model is asked and read (default: from the
                    server's model name)
+  --preset NAME    qwen only, speed vs accuracy (M3 Pro): fast (default, about 8 s a click),
+                   balanced (about 14 s) or precise (about 40 s)
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
   --result FILE    write the exit code to FILE (gravity click sets this)
@@ -179,6 +194,7 @@ var scaleOverride: Double?
 var dryRun = false
 var zoomFlag: Bool?
 var profileName: String?
+var presetName: String?
 var showSeconds: Double?
 
 var argv = CommandLine.arguments.dropFirst()
@@ -211,6 +227,10 @@ while let a = argv.popFirst() {
         let v = value(a)
         guard PROFILES.contains(where: { $0.name == v }) else { fail(2, "--profile is granite or qwen") }
         profileName = v
+    case "--preset":
+        let v = value(a)
+        guard ["fast", "balanced", "precise"].contains(v) else { fail(2, "--preset is fast, balanced or precise") }
+        presetName = v
     default:
         if a.hasPrefix("-") { fail(2, "unknown option '\(a)' (see gravity click --help)") }
         if instruction != nil { fail(2, "one INSTRUCTION only; quote it") }
@@ -298,10 +318,18 @@ func call(_ path: String, _ body: [String: Any]? = nil) -> Data {
 }
 
 let profile: Profile = {
-    if let n = profileName { return PROFILES.first { $0.name == n }! }
-    let models = (try? JSONSerialization.jsonObject(with: call("/v1/models"))) as? [String: Any]
-    let id = ((models?["data"] as? [[String: Any]])?.first?["id"] as? String ?? "").lowercased()
-    return PROFILES.first { $0.name != "granite" && id.contains($0.name) } ?? PROFILES[0]
+    let name: String
+    if let n = profileName {
+        name = n
+    } else {
+        let models = (try? JSONSerialization.jsonObject(with: call("/v1/models"))) as? [String: Any]
+        let id = ((models?["data"] as? [[String: Any]])?.first?["id"] as? String ?? "").lowercased()
+        name = PROFILES.first { $0.name != "granite" && id.contains($0.name) }?.name ?? "granite"
+    }
+    let presets = PROFILES.filter { $0.name == name }
+    guard let p = presetName.map({ n in presets.first { $0.preset == n } }) ?? presets.first
+    else { fail(2, "no \(presetName!) preset for \(name)") }
+    return p
 }()
 let zoom = zoomFlag ?? profile.zoom
 
@@ -397,17 +425,30 @@ var zoomInfo: Any = NSNull()
 if zoom {
     // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
     // the gain; tall169 stays for the pass-1 point used when pass 2 has no box
-    let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
-    let cw = (profile.zoomFraction * pw).rounded(), ch = (profile.zoomFraction * ph).rounded()
-    let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
+    let cw: Double, ch: Double, x0: Double, y0: Double
+    if let side = profile.zoomNative {
+        // as Research's capgrid.py n<side> / r<side>x2: centre clamped to 0...W, origin truncated
+        let cx = min(max(xm / FRAME * pw, 0), pw), cy = min(max(ym / FRAME * ph, 0), ph)
+        (cw, ch) = (min(side, pw), min(side, ph))
+        x0 = min(max(cx - cw / 2, 0), pw - cw).rounded(.towardZero)
+        y0 = min(max(cy - ch / 2, 0), ph - ch).rounded(.towardZero)
+    } else {
+        let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
+        (cw, ch) = ((profile.zoomFraction * pw).rounded(), (profile.zoomFraction * ph).rounded())
+        x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw)
+        y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
+    }
     let cwi = Int(cw), chi = Int(ch), x0i = Int(x0), y0i = Int(y0), px = decoded().px
     var crop = [UInt8](repeating: 0, count: cwi * chi * 3)
     for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
         crop[(y * cwi + x) * 3 + c] = px[((y0i + y) * W + x0i + x) * 3 + c]
     } } }
-    // one resize, straight to the size pass 1 sent (the screenshot, or its capped size), as in Research's
-    // reference (gb1b.py)
-    let out = pngData(pilLanczos(crop, cwi, chi, sw, sh), sw, sh, decoded().cs)
+    // native crop: its own pixels, or magnified (capgrid.py r<side>x2). Otherwise one resize, straight to
+    // the size pass 1 sent (the screenshot, or its capped size), as in Research's reference (gb1b.py)
+    let m = profile.zoomMagnify
+    let out = profile.zoomNative == nil ? pngData(pilLanczos(crop, cwi, chi, sw, sh), sw, sh, decoded().cs)
+        : m == 1 ? pngData(crop, cwi, chi, decoded().cs)
+        : pngData(pilLanczos(crop, cwi, chi, cwi * m, chi * m), cwi * m, chi * m, decoded().cs)
     if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { try? out.write(to: URL(fileURLWithPath: f)) }
     let reply2 = ask(out)
     var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]
@@ -428,7 +469,7 @@ let point = CGPoint(x: ix / scale, y: iy / scale)
 
 if dryRun {
     let out: [String: Any] = [
-        "reply": reply, "profile": profile.name, "box": profile.numbers == 4 ? first.nums : NSNull(), "model": [xm, ym], "image_px": [ix, iy], "zoom": zoomInfo,
+        "reply": reply, "profile": profile.name, "preset": profile.preset, "box": profile.numbers == 4 ? first.nums : NSNull(), "model": [xm, ym], "image_px": [ix, iy], "zoom": zoomInfo,
         "image_size": [pw, ph], "scale": scale, "point": [point.x, point.y],
     ]
     let j = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
