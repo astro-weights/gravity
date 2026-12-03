@@ -409,6 +409,49 @@ PY
 else
     echo "Pillow missing: qwen LANCZOS bit-equality check skipped"
 fi
+# --preset fast (Research GB1d c1280+n1024): pass 1 capped at 1280 px, then a 1024 px native crop
+# around the plain pass-1 point (1512, 491): origin truncated, (488, -21) clamped to (1000, 0)
+printf '%s\n%s\n' '(500, 250)' '(500, 500)' >"$t/queue"
+qw wide unused zoom.crop '[1000, 0, 1024, 1024]' --zoom --preset fast
+[ "$(cat "$t/sizes")" = "1280 831
+1024 1024" ] || fail "fast preset sent $(cat "$t/sizes")"
+ok
+printf '%s\n%s\n' '(500, 250)' '(500, 500)' >"$t/queue"
+qw wide unused image_px '[1512, 512]' --zoom --preset fast
+printf '%s\n%s\n' '(500, 250)' '(500, 500)' >"$t/queue"
+qw wide unused preset '"fast"' --zoom --preset fast
+qw wide '(500, 250)' preset '"precise"'
+if python3 -c 'import PIL' 2>/dev/null; then
+    # pass 1 = PIL resize to the 1280 cap; pass 2 = the crop's own pixels
+    printf '%s' '(300, 700)' >"$t/reply"
+    out=$(GRAVITY_CLICK_DIRECT=1 GRAVITY_CLICK_ZOOM_DUMP="$t/fast.z.png" "$t/pkg/bin/gravity" click --preset fast --dry-run --image "$t/qnoise.png" --url "$stub" "the OK button" </dev/null) ||
+        fail "fast noise run"
+    GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --preset fast --no-zoom --dry-run --image "$t/qnoise.png" --url "$stub" "the OK button" </dev/null >/dev/null ||
+        fail "fast noise --no-zoom run"
+    python3 - "$t" "$out" <<'PY' || fail "fast preset not bit-equal to PIL"
+import json, sys
+from PIL import Image
+t, out = sys.argv[1], json.loads(sys.argv[2])
+im = Image.open(t + "/qnoise.png").convert("RGB")
+x0, y0, cw, ch = (int(v) for v in out["zoom"]["crop"])
+bad = 0
+for k, ref, f in [("pass 1", im.resize((1280, round(2000 * 1280 / 3600)), Image.LANCZOS), t + "/last.png"),
+                  ("native crop", im.crop((x0, y0, x0 + cw, y0 + ch)), t + "/fast.z.png")]:
+    got = Image.open(f).convert("RGB")
+    d = max(abs(a - b) for a, b in zip(ref.tobytes(), got.tobytes())) if got.size == ref.size else -1
+    print(f"fast {k}: size {got.size} max diff {d}", file=sys.stderr)
+    bad |= d != 0
+sys.exit(bad)
+PY
+    ok
+fi
+for args in "--profile granite --preset fast" "--preset turbo"; do
+    rc=0
+    # shellcheck disable=SC2086
+    "$bin" $args --dry-run --image "$t/wide.png" --url "$stub" x >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 2 ] || fail "'$args': rc $rc"
+    ok
+done
 rc=0
 "$bin" --profile llama x >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] || fail "--profile llama: rc $rc"
