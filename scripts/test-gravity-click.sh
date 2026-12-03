@@ -63,12 +63,31 @@ png(d + "/wide.png", 3024, 1964); png(d + "/tall.png", 1000, 2000); png(d + "/sq
 png(d + "/speck.png", 1000, 1000, 1); png(d + "/half.png", 1000, 1000, 500)  # stale-dot fixtures
 PY
 
-# stub server: replies with the text in $t/reply, checks each request, logs problems to $t/bad
+# stub server: replies with the text in $t/reply, checks each request, logs problems to $t/bad.
+# GET /v1/models names the model in $t/model (default a Granite file name); requests must use the
+# matching profile's prompt, and the qwen one must switch thinking off
 cat >"$t/stub.py" <<'PY'
 import base64, http.server, json, struct, sys
 d = sys.argv[1]
-PROMPT = 'Find the UI element for this instruction: "the OK button". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.'
+PROMPTS = {
+    "granite": 'Find the UI element for this instruction: "{q}". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.',
+    "qwen": 'Where should I click to: "{q}"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.',
+}
+def profile_of(text):  # which prompt, with any instruction in place of {q}
+    for name, p in PROMPTS.items():
+        a, b = p.split("{q}")
+        if text.startswith(a) and text.endswith(b) and len(text) > len(a) + len(b):
+            return name
+def model():
+    try:
+        return open(d + "/model").read()
+    except FileNotFoundError:
+        return "granite-vision-5.0-4b-f16.gguf"
 class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        out = json.dumps({"object": "list", "data": [{"id": model(), "object": "model"}]}).encode()
+        self.send_response(200 if self.path == "/v1/models" else 404); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         try:
@@ -78,12 +97,16 @@ class H(http.server.BaseHTTPRequestHandler):
             assert len(msgs) == 1 and msgs[0]["role"] == "user", "no system message"
             img, txt = msgs[0]["content"]
             assert img["type"] == "image_url" and img["image_url"]["url"].startswith("data:image/png;base64,"), "image first"
-            assert txt == {"type": "text", "text": PROMPT}, txt
+            assert txt["type"] == "text" and profile_of(txt["text"]), txt
+            qwen = profile_of(txt["text"]) == "qwen"
+            assert body.get("chat_template_kwargs") == ({"enable_thinking": False} if qwen else None), body.get("chat_template_kwargs")
+            open(d + "/asked", "a").write(("qwen" if qwen else "granite") + "\n")
         except AssertionError as e:
             open(d + "/bad", "a").write(repr(e) + "\n")
         # size of the PNG sent (IHDR), one line per request: the --zoom pass must send full size
         png = base64.b64decode(img["image_url"]["url"].split(",", 1)[1])
         open(d + "/sizes", "a").write("%d %d\n" % struct.unpack(">II", png[16:24]))
+        open(d + "/last.png", "wb").write(png)
         # replies: next line of $t/queue if any (--zoom asks twice), else $t/reply
         try:
             q = open(d + "/queue").read().split("\n")
@@ -276,6 +299,122 @@ else
     echo "Pillow missing: --zoom LANCZOS bit-equality check skipped"
 fi
 
+# qwen profile (Research GB1b): picked from the server's model name, point (x, y), no tall169 rule,
+# thinking off, zoom on with a 0.5 crop (a50u), screenshots over 3200 px scaled down to 3200 on the long side
+printf 'qwen3.5-4b-f16.gguf' >"$t/model"
+qw() {  # IMAGE REPLY KEY WANT [extra args]: one qwen dry run, --no-zoom unless the extra args start with --zoom
+    img=$1 reply=$2 key=$3 want=$4
+    shift 4
+    if [ "${1:-}" = --zoom ]; then shift; else set -- --no-zoom "$@"; fi
+    printf '%s' "$reply" >"$t/reply"
+    : >"$t/sizes"; : >"$t/asked"
+    out=$(GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/$img.png" --scale 2 --url "$stub" "$@" "the OK button" </dev/null) ||
+        fail "qwen $img '$reply': exit $?"
+    python3 - "$out" "$key" "$want" <<'PY' || fail "qwen $img '$reply' $key: got $out, want $want"
+import json, sys
+v = json.loads(sys.argv[1])
+for k in sys.argv[2].split("."):
+    v = v[k]
+sys.exit(v != json.loads(sys.argv[3]))
+PY
+    ok
+}
+qw wide '(500, 250)' profile '"qwen"'
+qw wide '(500, 250)' image_px '[1512, 491]'
+qw wide '(500, 250)' point '[756, 245.5]'
+qw wide '(500, 250)' zoom 'null'  # with --no-zoom (qw's default)
+[ "$(cat "$t/asked")" = qwen ] || fail "qwen: asked $(cat "$t/asked")"
+ok
+qw tall '(500, 900)' image_px '[500, 1800]'  # no tall169 rule for qwen
+qw wide '<think>1, 2, 3, 4</think>(500, 250)' image_px '[1512, 491]'
+python3 - "$t" <<'PY'
+import struct, sys, zlib
+chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+open(sys.argv[1] + "/huge.png", "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4000, 2000, 8, 0, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 4000) * 2000)) + chunk(b"IEND", b""))
+PY
+qw huge '(500, 500)' image_px '[2000, 1000]'  # answer of the 3200x1600 image, mapped onto 4000x2000
+[ "$(cat "$t/sizes")" = "3200 1600" ] || fail "qwen sent $(cat "$t/sizes"), want 3200 1600"
+ok
+# 6400x3201: 3201 * 0.5 = 1600.5 rounds half to even like Python's round() -> 1600
+python3 - "$t" <<'PY'
+import struct, sys, zlib
+chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+open(sys.argv[1] + "/half.even.png", "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 6400, 3201, 8, 0, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress((b"\0" + b"\x80" * 6400) * 3201)) + chunk(b"IEND", b""))
+PY
+qw half.even '(500, 500)' image_px '[3200, 1600.5]'
+[ "$(cat "$t/sizes")" = "3200 1600" ] || fail "qwen half-even: sent $(cat "$t/sizes"), want 3200 1600"
+ok
+# zoom is the qwen default: two requests; 0.5 crop around the plain pass-1 point (1512, 491) -> (756, 0)
+printf '%s\n%s\n' '(500, 250)' '(0, 0)' >"$t/queue"
+qw wide unused zoom.crop '[756, 0, 1512, 982]' --zoom
+[ "$(wc -l <"$t/sizes")" -eq 2 ] || fail "qwen zoom: $(wc -l <"$t/sizes") requests"
+ok
+printf '%s\n%s\n' '(500, 250)' '(500, 500)' >"$t/queue"
+qw wide unused image_px '[1512, 491]' --zoom
+printf '%s\n%s\n' '(500, 250)' 'no point' >"$t/queue"
+qw wide unused image_px '[1512, 491]' --zoom  # pass 2 unparsed: pass-1 point
+printf '%s\n%s\n' '(500, 500)' '(0, 0)' >"$t/queue"
+qw huge unused zoom.crop '[1000, 500, 2000, 1000]' --zoom
+[ "$(cat "$t/sizes")" = "3200 1600
+3200 1600" ] || fail "qwen zoom on 4000x2000 sent $(cat "$t/sizes")"
+ok
+: >"$t/sizes"
+printf '%s' '(500, 250)' >"$t/reply"
+GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "$stub" "the OK button" </dev/null >/dev/null ||
+    fail "qwen default run"
+[ "$(wc -l <"$t/sizes")" -eq 2 ] || fail "qwen: zoom not on by default ($(wc -l <"$t/sizes") requests)"
+ok
+qw wide '[400, 400, 600, 600]' profile '"granite"' --profile granite --no-zoom
+[ "$(cat "$t/asked")" = granite ] || fail "--profile granite on a qwen server asked $(cat "$t/asked")"
+ok
+printf '%s' 'I cannot see it' >"$t/reply"
+rc=0
+GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png" --url "$stub" "the OK button" </dev/null >/dev/null 2>"$t/err" || rc=$?
+[ "$rc" = 4 ] && grep -q 'no point (x, y)' "$t/err" || fail "qwen no point: rc $rc $(cat "$t/err")"
+ok
+# Pillow bit-equality on the qwen path (skipped without Pillow): pass 1 = resize to the 3200 cap;
+# zoom image = crop resized once, straight to the cap (Research's gb1b.py)
+if python3 -c 'import PIL' 2>/dev/null; then
+    python3 -c 'import random, sys; from PIL import Image; r = random.Random(7); Image.frombytes("RGB", (3600, 2000), r.randbytes(3600 * 2000 * 3)).save(sys.argv[1])' "$t/qnoise.png"
+    printf '%s' '(300, 700)' >"$t/reply"
+    out=$(GRAVITY_CLICK_DIRECT=1 GRAVITY_CLICK_ZOOM_DUMP="$t/qnoise.z.png" "$t/pkg/bin/gravity" click --dry-run --image "$t/qnoise.png" --url "$stub" "the OK button" </dev/null) ||
+        fail "qwen noise run"
+    cp "$t/last.png" "$t/qnoise.z.sent.png"
+    GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --no-zoom --dry-run --image "$t/qnoise.png" --url "$stub" "the OK button" </dev/null >/dev/null ||
+        fail "qwen noise --no-zoom run"
+    python3 - "$t" "$out" <<'PY' || fail "qwen path not bit-equal to PIL"
+import json, sys
+from PIL import Image
+t, out = sys.argv[1], json.loads(sys.argv[2])
+im = Image.open(t + "/qnoise.png").convert("RGB")
+cap = (3200, round(2000 * 3200 / 3600))
+x0, y0, cw, ch = (int(v) for v in out["zoom"]["crop"])
+want = {
+    "pass 1": (im.resize(cap, Image.LANCZOS), t + "/last.png"),
+    "zoom": (im.crop((x0, y0, x0 + cw, y0 + ch)).resize(cap, Image.LANCZOS), t + "/qnoise.z.png"),
+    "zoom sent": (None, t + "/qnoise.z.sent.png"),
+}
+want["zoom sent"] = (want["zoom"][0], want["zoom sent"][1])
+bad = 0
+for k, (ref, f) in want.items():
+    got = Image.open(f).convert("RGB")
+    d = max(abs(a - b) for a, b in zip(ref.tobytes(), got.tobytes())) if got.size == ref.size else -1
+    print(f"qwen {k}: size {got.size} max diff {d}", file=sys.stderr)
+    bad |= d != 0
+sys.exit(bad)
+PY
+    ok
+else
+    echo "Pillow missing: qwen LANCZOS bit-equality check skipped"
+fi
+rc=0
+"$bin" --profile llama x >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "--profile llama: rc $rc"
+ok
+rm "$t/model"
+
 # --no-zoom: one request, "zoom": null
 : >"$t/sizes"
 out=$(gc wide '[400, 400, 600, 600]')
@@ -324,4 +463,5 @@ if [ -n "${SHOW:-}" ]; then
     ok
 fi
 
+[ ! -e "$t/bad" ] || fail "bad requests: $(cat "$t/bad")"
 echo "gravity click: $pass/$pass passed"

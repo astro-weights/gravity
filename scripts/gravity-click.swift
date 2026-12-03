@@ -21,23 +21,43 @@ import Foundation
 
 // ---- model <-> screen mapping: all tunables live here --------------------------------------------
 let FRAME = 1000.0  // the model answers in 0...FRAME, x first
-let PROMPT = "Find the UI element for this instruction: \"{q}\". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box."
+/// What a model family is asked and how its answer reads (Research's validated settings). Picked from
+/// the server's model name (GET /v1/models: "qwen" in it -> qwen, else granite) unless --profile.
+struct Profile {
+    let name: String
+    let prompt: String     // {q} = the instruction; sent after the image, no system message
+    let numbers: Int       // 4: box [x1, y1, x2, y2], click at its centre; 2: point (x, y)
+    let tall169: Bool      // tall-screen y rule, measured on Granite only
+    let zoom: Bool         // default when neither --zoom nor --no-zoom is given
+    let zoomFraction: Double  // zoom crop: this fraction of the screenshot's width and height
+    let maxSide: Double?   // longest side sent; bigger screenshots are scaled down (LANCZOS)
+    let noThinking: Bool   // chat template kwarg enable_thinking=false, else the reply is reasoning
+}
+let PROFILES = [
+    // Granite Vision 5.0 (+ g1 adapter): Research VG0/a33u
+    Profile(name: "granite",
+            prompt: "Find the UI element for this instruction: \"{q}\". Output its bounding box as [x1, y1, x2, y2] with coordinates normalized to 0-1000. Output only the box.",
+            numbers: 4, tall169: true, zoom: true, zoomFraction: 0.33, maxSide: nil, noThinking: false),
+    // Qwen3.5-4B zero-shot: Research GB1b (ScreenSpot-Pro 0.541; with a50u zoom 0.671)
+    Profile(name: "qwen",
+            prompt: "Where should I click to: \"{q}\"? Output the click point as (x, y) with coordinates normalized to 0-1000. Output only the point.",
+            numbers: 2, tall169: false, zoom: true, zoomFraction: 0.5, maxSide: 3200, noThinking: true),
+]
 let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // stale-dot check: before clicking, this many points around the dot are captured again and compared
 // with the screenshot the model saw; a mean RGB difference (0-255) above STALE_MAX_DIFF cancels.
 // Calibration knob: raise it if animated screens cancel too often, lower it if moved windows slip by.
 let STALE_REGION = 48.0
 let STALE_MAX_DIFF = 10.0
-// zoom, on by default (Research a33u; ScreenSpot-Pro +11.6 pp for g1; --no-zoom skips it): second
-// pass on a ZOOM_FRACTION x ZOOM_FRACTION crop of the screenshot,
-// centred on the first answer, clamped inside it, upscaled back to full size; same prompt.
-let ZOOM_FRACTION = 0.33
+// zoom (Research a33u for Granite, ScreenSpot-Pro +11.6 pp with g1; a50u for Qwen, +13.0 pp): second
+// pass on a crop of profile.zoomFraction of the screenshot, centred on the first answer, clamped inside
+// it, upscaled to the size pass 1 sent (one resize); same prompt. --no-zoom skips it.
 
 /// Model point (0...FRAME) -> pixels of the W x H screenshot. No affine on purpose.
-func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double) -> (Double, Double) {
+func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double, tall169: Bool) -> (Double, Double) {
     let x = xm / FRAME * W
     // tall169: constant chosen post-hoc on base outputs (Research VG0)
-    let y = H > W ? ym / FRAME * W * 16 / 9 : ym / FRAME * H
+    let y = tall169 && H > W ? ym / FRAME * W * 16 / 9 : ym / FRAME * H
     return (min(max(x, 0), W - 1), min(max(y, 0), H - 1))
 }
 
@@ -133,8 +153,12 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
                    gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
   --dry-run        print the result as one JSON line; no overlay, no click
   --show SECONDS   show the red dot that long, then exit; never clicks
-  --no-zoom        ask once; by default it asks a second time on a zoomed-in crop around the
-                   first answer, more precise on small targets but about twice as slow
+  --zoom, --no-zoom
+                   ask a second time on a zoomed-in crop around the first answer (more precise
+                   on small targets, about twice as slow), or ask once. Default: on for Granite,
+                   off for Qwen
+  --profile NAME   granite or qwen: how the model is asked and read (default: from the
+                   server's model name)
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
   --result FILE    write the exit code to FILE (gravity click sets this)
@@ -153,7 +177,8 @@ var url = "http://127.0.0.1:9931"
 var imagePath: String?
 var scaleOverride: Double?
 var dryRun = false
-var zoom = true
+var zoomFlag: Bool?
+var profileName: String?
 var showSeconds: Double?
 
 var argv = CommandLine.arguments.dropFirst()
@@ -180,7 +205,12 @@ while let a = argv.popFirst() {
     case "--scale": scaleOverride = number(a)
     case "--show": showSeconds = number(a)
     case "--dry-run": dryRun = true
-    case "--no-zoom": zoom = false
+    case "--zoom": zoomFlag = true
+    case "--no-zoom": zoomFlag = false
+    case "--profile":
+        let v = value(a)
+        guard PROFILES.contains(where: { $0.name == v }) else { fail(2, "--profile is granite or qwen") }
+        profileName = v
     default:
         if a.hasPrefix("-") { fail(2, "unknown option '\(a)' (see gravity click --help)") }
         if instruction != nil { fail(2, "one INSTRUCTION only; quote it") }
@@ -238,24 +268,17 @@ else { fail(2, "cannot read a PNG from \(shot)") }
 let shotImage = CGImageSourceCreateImageAtIndex(src, 0, nil)  // for the stale-dot check
 if imagePath == nil { try? FileManager.default.removeItem(atPath: shot) }  // the bytes are in memory
 
-// ---- model call ----------------------------------------------------------------------------------
+// ---- server --------------------------------------------------------------------------------------
 let noServer = "no server at \(url); start one with gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf (see docs)"
-guard let endpoint = URL(string: url.hasSuffix("/") ? url + "v1/chat/completions" : url + "/v1/chat/completions")
-else { fail(2, "bad --url '\(url)'") }
-/// One grounding question about a PNG; returns the reply text.
-func ask(_ image: Data) -> String {
-    let body: [String: Any] = [
-        "messages": [["role": "user", "content": [
-            ["type": "image_url", "image_url": ["url": "data:image/png;base64," + image.base64EncodedString()]],
-            ["type": "text", "text": PROMPT.replacingOccurrences(of: "{q}", with: instruction)],
-        ]]],
-        "temperature": 0,
-        "max_tokens": 64,
-    ]
-    var req = URLRequest(url: endpoint, timeoutInterval: 300)
-    req.httpMethod = "POST"
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.httpBody = try! JSONSerialization.data(withJSONObject: body)
+/// GET (no body) or POST JSON to the server; the reply body, or exit 2.
+func call(_ path: String, _ body: [String: Any]? = nil) -> Data {
+    guard let u = URL(string: (url.hasSuffix("/") ? String(url.dropLast()) : url) + path) else { fail(2, "bad --url '\(url)'") }
+    var req = URLRequest(url: u, timeoutInterval: 300)
+    if let body {
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try! JSONSerialization.data(withJSONObject: body)
+    }
     var respData: Data?
     var respErr: Error?
     var respCode = 0
@@ -270,41 +293,55 @@ func ask(_ image: Data) -> String {
         fail(2, code == .cannotConnectToHost || code == .cannotFindHost
             ? noServer : "request to \(url) failed: \(e.localizedDescription)")
     }
-    guard respCode == 200, let rd = respData,
-          let obj = try? JSONSerialization.jsonObject(with: rd) as? [String: Any],
+    guard respCode == 200, let rd = respData else { fail(2, "server at \(url) answered HTTP \(respCode) on \(path)") }
+    return rd
+}
+
+let profile: Profile = {
+    if let n = profileName { return PROFILES.first { $0.name == n }! }
+    let models = (try? JSONSerialization.jsonObject(with: call("/v1/models"))) as? [String: Any]
+    let id = ((models?["data"] as? [[String: Any]])?.first?["id"] as? String ?? "").lowercased()
+    return PROFILES.first { $0.name != "granite" && id.contains($0.name) } ?? PROFILES[0]
+}()
+let zoom = zoomFlag ?? profile.zoom
+
+/// One grounding question about a PNG; returns the reply text.
+func ask(_ image: Data) -> String {
+    var body: [String: Any] = [
+        "messages": [["role": "user", "content": [
+            ["type": "image_url", "image_url": ["url": "data:image/png;base64," + image.base64EncodedString()]],
+            ["type": "text", "text": profile.prompt.replacingOccurrences(of: "{q}", with: instruction)],
+        ]]],
+        "temperature": 0,
+        "max_tokens": 64,
+    ]
+    if profile.noThinking { body["chat_template_kwargs"] = ["enable_thinking": false] }
+    guard let obj = (try? JSONSerialization.jsonObject(with: call("/v1/chat/completions", body))) as? [String: Any],
           let choice = (obj["choices"] as? [[String: Any]])?.first,
           let reply = (choice["message"] as? [String: Any])?["content"] as? String
-    else { fail(2, "server at \(url) answered HTTP \(respCode) without a chat reply") }
+    else { fail(2, "server at \(url) answered without a chat reply") }
     return reply
 }
-/// Centre (0...FRAME) of the first box [x1, y1, x2, y2] in a reply = its first four numbers.
-func boxCentre(_ reply: String) -> (box: [Double], x: Double, y: Double)? {
+/// The profile's answer in a reply, as a point in 0...FRAME: the centre of the first box (first four
+/// numbers) or the first point (first two). Reasoning between <think> tags is skipped.
+func answer(_ reply: String) -> (nums: [Double], x: Double, y: Double)? {
+    let r = reply.replacingOccurrences(of: #"<think>[\s\S]*?</think>"#, with: "", options: .regularExpression)
     let n = try! NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
-        .matches(in: reply, range: NSRange(reply.startIndex..., in: reply))
-        .compactMap { Double(String(reply[Range($0.range, in: reply)!])) }
-    return n.count < 4 ? nil : (Array(n[0..<4]), (n[0] + n[2]) / 2, (n[1] + n[3]) / 2)
+        .matches(in: r, range: NSRange(r.startIndex..., in: r))
+        .compactMap { Double(String(r[Range($0.range, in: r)!])) }
+    guard n.count >= profile.numbers else { return nil }
+    return profile.numbers == 4 ? (Array(n[0..<4]), (n[0] + n[2]) / 2, (n[1] + n[3]) / 2) : (Array(n[0..<2]), n[0], n[1])
 }
 
-let reply = ask(png)
-guard let first = boxCentre(reply) else {
-    print(reply)
-    fail(4, "no box [x1, y1, x2, y2] in the reply above")
-}
-let (xm, ym) = (first.x, first.y)
-var (ix, iy) = toImagePx(xm, ym, pw, ph)
-
-// ---- second pass on a zoomed crop (Research a33u; --no-zoom skips it) -------------------------------------
-var zoomInfo: Any = NSNull()
-if zoom {
-    // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
-    // the gain; tall169 stays for the pass-1 point used when pass 2 has no box
-    let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
-    let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
-    let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
-    // pixels as stored: drawn into a context of the image's own RGB colour space, so no colour matching
-    // (PIL ignores colour profiles too); alpha dropped like PIL's convert("RGB")
-    let W = Int(pw), H = Int(ph), cwi = Int(cw), chi = Int(ch), x0i = Int(x0), y0i = Int(y0)
-    guard let full = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail(2, "cannot make the zoomed image") }
+// ---- pixels ----------------------------------------------------------------------------------------
+let W = Int(pw), H = Int(ph)
+/// The screenshot as 8-bit RGB, pixels as stored: drawn into a context of the image's own RGB colour
+/// space, so no colour matching (PIL ignores colour profiles too); alpha dropped like convert("RGB").
+/// Decoded only for zoom or scaling down.
+var decodedCache: (px: [UInt8], cs: CGColorSpace)?
+func decoded() -> (px: [UInt8], cs: CGColorSpace) {
+    if let d = decodedCache { return d }
+    guard let full = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fail(2, "cannot decode \(shot)") }
     let cs = full.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
     // alpha: reread the same pixel bytes as "skip alpha", so drawing does not blend them onto black
     var opaque = full
@@ -322,26 +359,60 @@ if zoom {
                             space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         ctx.draw(opaque, in: CGRect(x: 0, y: 0, width: W, height: H))
     }
-    var crop = [UInt8](repeating: 0, count: cwi * chi * 3)
-    for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
-        crop[(y * cwi + x) * 3 + c] = rgbx[((y0i + y) * W + x0i + x) * 4 + c]
-    } } }
-    let big = pilLanczos(crop, cwi, chi, W, H)
+    var rgb = [UInt8](repeating: 0, count: W * H * 3)
+    for i in 0..<(W * H) { for c in 0..<3 { rgb[i * 3 + c] = rgbx[i * 4 + c] } }
+    decodedCache = (rgb, cs)
+    return (rgb, cs)
+}
+/// 8-bit RGB pixels -> PNG, tagged with the colour space they came from (pixels unchanged).
+func pngData(_ rgb: [UInt8], _ w: Int, _ h: Int, _ cs: CGColorSpace) -> Data {
     let out = NSMutableData()
-    guard let prov = CGDataProvider(data: Data(big) as CFData),
-          let img = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: W * 3, space: cs,
+    guard let prov = CGDataProvider(data: Data(rgb) as CFData),
+          let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: w * 3, space: cs,
                             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: prov,
                             decode: nil, shouldInterpolate: false, intent: .defaultIntent),
           let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)
-    else { fail(2, "cannot make the zoomed image") }
+    else { fail(2, "cannot make a PNG") }
     CGImageDestinationAddImage(dst, img, nil)
-    guard CGImageDestinationFinalize(dst) else { fail(2, "cannot make the zoomed image") }
-    // GRAVITY_CLICK_ZOOM_DUMP=FILE keeps the pass-2 PNG (direct runs only), to diff against PIL
-    if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { out.write(toFile: f, atomically: true) }
-    let reply2 = ask(out as Data)
+    guard CGImageDestinationFinalize(dst) else { fail(2, "cannot make a PNG") }
+    return out as Data
+}
+
+// ---- ask ------------------------------------------------------------------------------------------
+// size sent: the screenshot as is, or scaled down (aspect kept) to the profile's longest side.
+// Answers are 0...FRAME of the image sent, so they map onto the screenshot unchanged.
+let shrink = profile.maxSide.map { min(1, $0 / max(pw, ph)) } ?? 1
+// Python round() (half to even), as in Research's reference
+let sw = Int((pw * shrink).rounded(.toNearestOrEven)), sh = Int((ph * shrink).rounded(.toNearestOrEven))
+let reply = ask(shrink < 1 ? pngData(pilLanczos(decoded().px, W, H, sw, sh), sw, sh, decoded().cs) : png)
+guard let first = answer(reply) else {
+    print(reply)
+    fail(4, profile.numbers == 4 ? "no box [x1, y1, x2, y2] in the reply above" : "no point (x, y) in the reply above")
+}
+let (xm, ym) = (first.x, first.y)
+var (ix, iy) = toImagePx(xm, ym, pw, ph, tall169: profile.tall169)
+
+// ---- second pass on a zoomed crop (Research a33u; default per profile) ---------------------------
+var zoomInfo: Any = NSNull()
+if zoom {
+    // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
+    // the gain; tall169 stays for the pass-1 point used when pass 2 has no box
+    let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
+    let cw = (profile.zoomFraction * pw).rounded(), ch = (profile.zoomFraction * ph).rounded()
+    let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
+    let cwi = Int(cw), chi = Int(ch), x0i = Int(x0), y0i = Int(y0), px = decoded().px
+    var crop = [UInt8](repeating: 0, count: cwi * chi * 3)
+    for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
+        crop[(y * cwi + x) * 3 + c] = px[((y0i + y) * W + x0i + x) * 3 + c]
+    } } }
+    // one resize, straight to the size pass 1 sent (the screenshot, or its capped size), as in Research's
+    // reference (gb1b.py)
+    let out = pngData(pilLanczos(crop, cwi, chi, sw, sh), sw, sh, decoded().cs)
+    if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { try? out.write(to: URL(fileURLWithPath: f)) }
+    let reply2 = ask(out)
     var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]
     // no box on the second pass: keep the first answer
-    if let z = boxCentre(reply2) {
+    if let z = answer(reply2) {
         ix = min(max(x0 + z.x / FRAME * cw, 0), pw - 1)
         iy = min(max(y0 + z.y / FRAME * ch, 0), ph - 1)
         info["model"] = [z.x, z.y]
@@ -357,7 +428,7 @@ let point = CGPoint(x: ix / scale, y: iy / scale)
 
 if dryRun {
     let out: [String: Any] = [
-        "reply": reply, "box": first.box, "model": [xm, ym], "image_px": [ix, iy], "zoom": zoomInfo,
+        "reply": reply, "profile": profile.name, "box": profile.numbers == 4 ? first.nums : NSNull(), "model": [xm, ym], "image_px": [ix, iy], "zoom": zoomInfo,
         "image_size": [pw, ph], "scale": scale, "point": [point.x, point.y],
     ]
     let j = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
