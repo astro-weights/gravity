@@ -104,11 +104,23 @@ gravity cli -m MODEL.gguf -ngl 99 -p "What is 17 * 23?" -st
 
 To pin the files by hand and switch the adapter per request, see the [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/). It walks through it with [glitch401/qwen3.5-9B-terse](https://huggingface.co/glitch401/qwen3.5-9B-terse), hashes included.
 
+### Click on screen (macOS)
+
+On `main`, not in a release yet (0.1.5 does not have it). `gravity click` takes a screenshot of your main display, asks a running Granite Vision server where the thing you describe is, and shows a red dot there. Press Return to click on the dot. Esc, any other key or 60 s without a key cancels. It never starts a server, so start one first:
+
+```bash
+gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
+gravity click "the Save button"
+```
+
+`--dry-run` prints where it would click as JSON and never clicks. The first run asks macOS for permission for the app "Gravity Click", not your terminal, then exits; switch it on in System Settings and run again. Model, permissions and exit codes: [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/).
+
 ## Docs
 
 Full documentation: <https://astro-weights.dev/gravity/docs/>
 
 - [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/)
+- [Click on screen](https://astro-weights.dev/gravity/docs/how-to/click/) (macOS, next release)
 - [Install on a Mac](https://astro-weights.dev/gravity/docs/how-to/install/)
 - [Build from source](https://astro-weights.dev/gravity/docs/how-to/build/)
 - [Evaluate an adapter](https://astro-weights.dev/gravity/docs/how-to/evaluate-adapter/) with astro-weights
