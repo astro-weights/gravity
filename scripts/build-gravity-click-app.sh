@@ -17,16 +17,21 @@ swiftc -O -target arm64-apple-macos13.3 "$here/gravity-click.swift" -o "$app/Con
 sed "s/@VERSION@/$2/g" "$here/gravity-click.Info.plist" >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 if [ -n "${GRAVITY_CLICK_P12:-}" ]; then
-    # throwaway keychain, never on the search list; DevOps recipe (no trust setting needed to sign)
+    # Throwaway keychain, on the user search list only while signing: on hosted macOS 26 runners
+    # `codesign --keychain` alone says "no identity found" (release gravity-v0.1.6). No trust setting:
+    # the identity signs while untrusted, and add-trusted-cert waits on a GUI prompt.
     kd=$(mktemp -d)
     kc="$kd/sign.keychain-db"
-    trap 'security delete-keychain "$kc" 2>/dev/null; rm -rf "$kd"' EXIT
+    old=()
+    while IFS= read -r k; do k=${k#*\"}; old+=("${k%\"}"); done < <(security list-keychains -d user)
+    trap 'security list-keychains -d user -s "${old[@]}"; security delete-keychain "$kc" 2>/dev/null; rm -rf "$kd"' EXIT
     kp=$(uuidgen)
     security create-keychain -p "$kp" "$kc"
     security unlock-keychain -p "$kp" "$kc"
     printf %s "$GRAVITY_CLICK_P12" | base64 -D >"$kd/id.p12"
     security import "$kd/id.p12" -k "$kc" -P "${GRAVITY_CLICK_P12_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+    security list-keychains -d user -s "$kc" "${old[@]}"
     id=$(security find-identity -p codesigning "$kc" | awk '$1 == "1)" { print $2; exit }')
     [ -n "$id" ] || { echo "no code-signing identity in GRAVITY_CLICK_P12" >&2; exit 1; }
     codesign --keychain "$kc" -s "$id" --force "$app"  # errors stay visible; prints "replacing existing signature"

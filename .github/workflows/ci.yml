@@ -15,37 +15,6 @@ concurrency:
 
 # Public repo: hosted runners cost nothing. Hosted macOS runs only on release tags (macos.yml, release.yml). No self-hosted runners.
 jobs:
-  click-sign-debug:  # TEMP: reproduce release signing failure, removed before merge
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: variants
-        run: |
-          sw_vers; t=$(mktemp -d); o=/usr/bin/openssl
-          $o req -x509 -newkey rsa:2048 -nodes -keyout "$t/k.pem" -out "$t/c.pem" -days 2 -subj "/CN=gravity click test" \
-            -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null
-          $o pkcs12 -export -inkey "$t/k.pem" -in "$t/c.pem" -out "$t/t.p12" -passout pass:pw
-          printf 'int main(){return 0;}' > "$t/m.c"; mkdir -p "$t/A.app/Contents/MacOS"; cc "$t/m.c" -o "$t/A.app/Contents/MacOS/a"
-          kc="$t/sign.keychain-db"; kp=x
-          security create-keychain -p "$kp" "$kc"; security unlock-keychain -p "$kp" "$kc"
-          security import "$t/t.p12" -k "$kc" -P pw -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
-          security find-identity -p codesigning "$kc"
-          id=$(security find-identity -p codesigning "$kc" | awk '$1 == "1)" { print $2; exit }')
-          echo "== V1 --keychain only"; codesign --keychain "$kc" -s "$id" --force "$t/A.app" && echo V1 OK || echo V1 FAIL
-          echo "== V2 search list"; old=$(security list-keychains -d user | tr -d '"'); security list-keychains -d user -s "$kc" $old
-          security list-keychains -d user
-          codesign --keychain "$kc" -s "$id" --force "$t/A.app" && echo V2 OK || echo V2 FAIL
-          codesign -s "$id" --force "$t/A.app" && echo V2b OK || echo V2b FAIL
-          echo "== V3 trust"; security add-trusted-cert -r trustRoot -p codeSign -k "$kc" "$t/c.pem" && echo trusted || echo trust-fail
-          codesign --keychain "$kc" -s "$id" --force "$t/A.app" && echo V3 OK || echo V3 FAIL
-          codesign -d -r- "$t/A.app" 2>&1 | grep designated || true
-          security list-keychains -d user -s $old
-      - name: test-gravity-click.sh (current script)
-        run: bash scripts/test-gravity-click.sh
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
