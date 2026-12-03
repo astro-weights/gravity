@@ -74,10 +74,10 @@ gh attestation verify gravity-0.1.5-macos-arm64.tar.gz -R astro-weights/gravity
 Run one of our published adapters on its base model:
 
 ```bash
-gravity run qwen3.5-9b-terse -- --port 8080
+gravity run gemma-4-e4b-terse -- --port 8080
 ```
 
-`gravity run` downloads the base model and the adapter from Hugging Face at fixed commits, checks each file's sha256 before using it, and serves them with the adapter on at strength 1. `gravity run --list` shows the names: `qwen3.5-9b-terse` (5.7 GB base model + 0.3 MB adapter) and `gemma-4-e4b-terse` (5.0 GB + 0.4 MB), each with its model card. Read the card before you rely on an adapter. Downloads stay in `~/Library/Caches/gravity` (`GRAVITY_CACHE` sets another folder), and an interrupted download resumes. `--eval` starts eval mode instead: strength 0 until a request sets `lora`, and a receipt on every answer. Arguments after `--` go to `llama-server`. `gravity run` is in the macOS package since 0.1.5.
+`gravity run` downloads the base model and the adapter from Hugging Face at fixed commits, checks each file's sha256 before using it, and serves them with the adapter on at strength 1. This one is 5.0 GB of base model plus a 0.4 MB adapter ([model card](https://huggingface.co/glitch401/gemma-4-E4B-terse)). `gravity run --list` shows every name with its sizes and card. Read the card before you rely on an adapter. Downloads stay in `~/Library/Caches/gravity` (`GRAVITY_CACHE` sets another folder), and an interrupted download resumes. `--eval` starts eval mode instead: strength 0 until a request sets `lora`, and a receipt on every answer. Arguments after `--` go to `llama-server`. `gravity run` is in the macOS package since 0.1.5.
 
 Or run any GGUF model. `gravity serve` passes its arguments to `llama-server`, and `gravity cli` to `llama-cli`.
 
@@ -102,7 +102,7 @@ gravity serve -hf ggml-org/gemma-3-270m-GGUF -ngl 99 --port 8080
 gravity cli -m MODEL.gguf -ngl 99 -p "What is 17 * 23?" -st
 ```
 
-To pin the files by hand and switch the adapter per request, see the [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/). It walks through it with [glitch401/qwen3.5-9B-terse](https://huggingface.co/glitch401/qwen3.5-9B-terse), hashes included.
+To pin the files by hand and switch the adapter per request, see the [Quickstart](https://astro-weights.dev/gravity/docs/how-to/quickstart/).
 
 ### Click on screen (macOS)
 
