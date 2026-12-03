@@ -51,7 +51,7 @@ let STALE_REGION = 48.0
 let STALE_MAX_DIFF = 10.0
 // zoom (Research a33u for Granite, ScreenSpot-Pro +11.6 pp with g1; a50u for Qwen, +13.0 pp): second
 // pass on a crop of profile.zoomFraction of the screenshot, centred on the first answer, clamped inside
-// it, upscaled back to full size (then the profile's size cap); same prompt. --no-zoom skips it.
+// it, upscaled to the size pass 1 sent (one resize); same prompt. --no-zoom skips it.
 
 /// Model point (0...FRAME) -> pixels of the W x H screenshot. No affine on purpose.
 func toImagePx(_ xm: Double, _ ym: Double, _ W: Double, _ H: Double, tall169: Bool) -> (Double, Double) {
@@ -405,10 +405,9 @@ if zoom {
     for y in 0..<chi { for x in 0..<cwi { for c in 0..<3 {
         crop[(y * cwi + x) * 3 + c] = px[((y0i + y) * W + x0i + x) * 3 + c]
     } } }
-    // upscaled to the screenshot's size, then capped like pass 1: two resizes, as in Research's reference
-    var big = pilLanczos(crop, cwi, chi, W, H)
-    if shrink < 1 { big = pilLanczos(big, W, H, sw, sh) }
-    let out = pngData(big, sw, sh, decoded().cs)
+    // one resize, straight to the size pass 1 sent (the screenshot, or its capped size), as in Research's
+    // reference (gb1b.py)
+    let out = pngData(pilLanczos(crop, cwi, chi, sw, sh), sw, sh, decoded().cs)
     if let f = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_DUMP"] { try? out.write(to: URL(fileURLWithPath: f)) }
     let reply2 = ask(out)
     var info: [String: Any] = ["crop": [x0, y0, cw, ch], "reply": reply2]

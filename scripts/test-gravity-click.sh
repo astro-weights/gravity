@@ -375,7 +375,7 @@ GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/wide.png
 [ "$rc" = 4 ] && grep -q 'no point (x, y)' "$t/err" || fail "qwen no point: rc $rc $(cat "$t/err")"
 ok
 # Pillow bit-equality on the qwen path (skipped without Pillow): pass 1 = resize to the 3200 cap;
-# zoom image = crop, resize to the full size, then resize to the cap (Research's two steps)
+# zoom image = crop resized once, straight to the cap (Research's gb1b.py)
 if python3 -c 'import PIL' 2>/dev/null; then
     python3 -c 'import random, sys; from PIL import Image; r = random.Random(7); Image.frombytes("RGB", (3600, 2000), r.randbytes(3600 * 2000 * 3)).save(sys.argv[1])' "$t/qnoise.png"
     printf '%s' '(300, 700)' >"$t/reply"
@@ -393,7 +393,7 @@ cap = (3200, round(2000 * 3200 / 3600))
 x0, y0, cw, ch = (int(v) for v in out["zoom"]["crop"])
 want = {
     "pass 1": (im.resize(cap, Image.LANCZOS), t + "/last.png"),
-    "zoom": (im.crop((x0, y0, x0 + cw, y0 + ch)).resize(im.size, Image.LANCZOS).resize(cap, Image.LANCZOS), t + "/qnoise.z.png"),
+    "zoom": (im.crop((x0, y0, x0 + cw, y0 + ch)).resize(cap, Image.LANCZOS), t + "/qnoise.z.png"),
     "zoom sent": (None, t + "/qnoise.z.sent.png"),
 }
 want["zoom sent"] = (want["zoom"][0], want["zoom sent"][1])
