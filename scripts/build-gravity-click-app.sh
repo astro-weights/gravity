@@ -13,7 +13,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 app="$1/Gravity Click.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
-swiftc -O -target arm64-apple-macos13.3 "$here/gravity-click.swift" -o "$app/Contents/MacOS/gravity-click"
+swiftc -O -target arm64-apple-macos13.3 "$here/gravity-click/Core.swift" "$here/gravity-click/main.swift" -o "$app/Contents/MacOS/gravity-click"
 sed "s/@VERSION@/$2/g" "$here/gravity-click.Info.plist" >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 if [ -n "${GRAVITY_CLICK_P12:-}" ]; then
