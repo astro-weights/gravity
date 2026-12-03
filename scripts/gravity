@@ -175,11 +175,16 @@ EOF
     base=$(fetch "$br" "$bc" "$bf" "$bb" "$bs")
     adapter=$(fetch "$ar" "$ac" "$af" "$ab" "$as")
     port=9931
+    alias=$want
     prev=
     for a in "$@"; do
         [ "$prev" = --port ] && port=$a
+        case $a in -a | --alias) alias= ;; esac
         prev=$a
     done
+    # report the catalog name as the model id (the file is cached under its sha256): gravity click picks
+    # its profile from that id. An --alias after -- wins.
+    [ -z "$alias" ] || set -- --alias "$alias" "$@"
     echo "Model: $bf (sha256 $bs)" >&2
     # the second file is a LoRA adapter, or for a vision model its image projector (file name mmproj*;
     # checked by sha256 above, llama-server has no pin flag for it)

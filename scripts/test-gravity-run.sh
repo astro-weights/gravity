@@ -106,6 +106,12 @@ has --mmproj && has "$t/cache/$ms.gguf" && has --model-sha256 && has "$vs" && ha
 grep -qx -- --lora "$t/args" && fail "vision row passed --lora"
 grep -q 'Image projector: mmproj-vis.gguf' "$t/err" || fail "vision notes: $(cat "$t/err")"
 ok
+# the catalog name is the model id (gravity click reads it); an --alias after -- wins
+has --alias && has vis
+gr run vis -- --alias mine 2>/dev/null
+has mine
+[ "$(grep -cx -- --alias "$t/args")" = 1 ] || fail "two --alias: $(tr '\n' ' ' <"$t/args")"
+ok
 gr run --list | grep -q '^vis .*image projector' || fail "--list kind: $(gr run --list)"
 ok
 rc=0
