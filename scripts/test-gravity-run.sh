@@ -161,6 +161,7 @@ refused() { # args...: exit 2, message on stderr, stub not run
     return 0
 }
 # with VAR=value CMD...: CMD with VAR set, in a subshell (an assignment before a function call can persist in sh)
+# shellcheck disable=SC2163 # $1 is NAME=VALUE, exported as given
 with() { ( export "$1"; shift; "$@" ); }
 same() { # args...: stub gets exactly these, nothing on stderr
     gr serve "$@" 2>"$t/err"
