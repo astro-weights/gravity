@@ -28,7 +28,7 @@ ok
     [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 0.0.0-test ] || fail "Info.plist keys"
 ok
 # nothing in the click app reads stdin or synthesizes key events
-! grep -nE 'readLine|CGEvent\(keyboardEventSource|osascript|isatty|tcflush' "$here/gravity-click.swift" || fail "stdin or key synthesis in gravity-click.swift"
+! grep -nE 'readLine|CGEvent\(keyboardEventSource|osascript|isatty|tcflush' "$here"/gravity-click/*.swift || fail "stdin or key synthesis in gravity-click/*.swift"
 ok
 
 # certificate signing (release builds): a throwaway self-signed cert in a throwaway keychain. Two
@@ -232,7 +232,7 @@ rc=0
 ok
 # in the Return handler the check sits between the permission check and the click
 awk '/func screenChanged/ { next } /screenChanged\(\)/ { s = NR } /^        click\(at: point\)/ { c = NR } END { exit !(s && c == s + 1) }' \
-    "$here/gravity-click.swift" || fail "stale-dot check not right before click(at:)"
+    "$here/gravity-click/main.swift" || fail "stale-dot check not right before click(at:)"
 ok
 
 # --zoom: second pass on a 0.33 crop around the first answer, upscaled to the full size.
