@@ -212,8 +212,8 @@ click() {
     trap 'exit 143' TERM
     : >"$tmp/out"
     : >"$tmp/err"
-    # LaunchServices starts the app with a fresh environment: hand over ours with --env (the key stays out
-    # of the argument lists that `ps` shows to every user)
+    # LaunchServices starts the app with a fresh environment: hand over ours with --env (the key is on
+    # `open`'s argument list only while `open` runs, never on the app's)
     set -- --args --result "$tmp/rc" "$@"
     for v in GRAVITY_BASE_URL GRAVITY_API_KEY GRAVITY_CONFIG_DIR; do
         val=$(eval "printf %s \"\${$v-}\"")
