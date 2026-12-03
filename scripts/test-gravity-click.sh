@@ -110,9 +110,11 @@ stub=http://127.0.0.1:$(cat "$t/port")
 
 # gc IMAGE REPLY [extra args]: one dry run against the stub, JSON on stdout. The binary runs
 # directly (GRAVITY_CLICK_DIRECT); the `open` path has its own tests below
+# --no-zoom unless the extra args start with --zoom (zoom is the default; the --zoom tests ask twice)
 gc() {
     img=$1 reply=$2
     shift 2
+    if [ "${1:-}" = --zoom ]; then shift; else set -- --no-zoom "$@"; fi
     printf '%s' "$reply" >"$t/reply"
     GRAVITY_CLICK_DIRECT=1 "$t/pkg/bin/gravity" click --dry-run --image "$t/$img.png" --scale 2 --url "$stub" "$@" "the OK button" </dev/null
 }
@@ -239,10 +241,6 @@ zoom '[400, 400, 600, 600]' '[0, 0, 0, 0]' point '[506.5, 329]'
 # y0 1340 (reference behaviour); the tall169 point (500, 1600) stays the fallback
 zoom '[450, 850, 550, 950]' '[0, 0, 0, 0]' zoom.crop '[335, 1340, 330, 660]' tall
 zoom '[450, 850, 550, 950]' 'no box here' image_px '[500, 1600]' tall
-printf '%s\n%s\n' '[450, 850, 550, 950]' '[0, 0, 0, 0]' >"$t/queue"
-out=$(GRAVITY_CLICK_ZOOM_TALL169=1 gc tall unused --zoom)
-python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1])["zoom"]["crop"] != [335, 1270, 330, 660])' "$out" || fail "GRAVITY_CLICK_ZOOM_TALL169=1: $out"
-ok
 # --zoom upscale is bit-equal to PIL crop(rect).resize((W, H), LANCZOS) (Research's reference).
 # Needs Pillow; skipped without it. Noise images, wide and tall, plus one with alpha.
 if python3 -c 'import PIL' 2>/dev/null; then
@@ -278,10 +276,10 @@ else
     echo "Pillow missing: --zoom LANCZOS bit-equality check skipped"
 fi
 
-# without --zoom: one request, "zoom": null
+# --no-zoom: one request, "zoom": null
 : >"$t/sizes"
 out=$(gc wide '[400, 400, 600, 600]')
-[ "$(wc -l <"$t/sizes")" -eq 1 ] && python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1])["zoom"] is not None)' "$out" || fail "no --zoom: $out"
+[ "$(wc -l <"$t/sizes")" -eq 1 ] && python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1])["zoom"] is not None)' "$out" || fail "--no-zoom: $out"
 ok
 
 # usage errors: exit 2 (all before any screen or click code)

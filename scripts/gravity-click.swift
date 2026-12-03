@@ -28,7 +28,8 @@ let ENTER_TIMEOUT = 60.0  // seconds to wait for Enter before cancelling
 // Calibration knob: raise it if animated screens cancel too often, lower it if moved windows slip by.
 let STALE_REGION = 48.0
 let STALE_MAX_DIFF = 10.0
-// --zoom (Research a33u): second pass on a ZOOM_FRACTION x ZOOM_FRACTION crop of the screenshot,
+// zoom, on by default (Research a33u; ScreenSpot-Pro +11.6 pp for g1; --no-zoom skips it): second
+// pass on a ZOOM_FRACTION x ZOOM_FRACTION crop of the screenshot,
 // centred on the first answer, clamped inside it, upscaled back to full size; same prompt.
 let ZOOM_FRACTION = 0.33
 
@@ -132,8 +133,8 @@ Esc, any other key or \(Int(ENTER_TIMEOUT)) s of silence cancels (exit 1).
                    gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf
   --dry-run        print the result as one JSON line; no overlay, no click
   --show SECONDS   show the red dot that long, then exit; never clicks
-  --zoom           ask a second time on a zoomed-in crop around the first answer (slower, often
-                   more precise on small targets)
+  --no-zoom        ask once; by default it asks a second time on a zoomed-in crop around the
+                   first answer, more precise on small targets but about twice as slow
   --image PNG      use this image instead of a screenshot (tests)
   --scale S        pixels per screen point (tests, with --image)
   --result FILE    write the exit code to FILE (gravity click sets this)
@@ -152,7 +153,7 @@ var url = "http://127.0.0.1:9931"
 var imagePath: String?
 var scaleOverride: Double?
 var dryRun = false
-var zoom = false
+var zoom = true
 var showSeconds: Double?
 
 var argv = CommandLine.arguments.dropFirst()
@@ -179,7 +180,7 @@ while let a = argv.popFirst() {
     case "--scale": scaleOverride = number(a)
     case "--show": showSeconds = number(a)
     case "--dry-run": dryRun = true
-    case "--zoom": zoom = true
+    case "--no-zoom": zoom = false
     default:
         if a.hasPrefix("-") { fail(2, "unknown option '\(a)' (see gravity click --help)") }
         if instruction != nil { fail(2, "one INSTRUCTION only; quote it") }
@@ -292,14 +293,12 @@ guard let first = boxCentre(reply) else {
 let (xm, ym) = (first.x, first.y)
 var (ix, iy) = toImagePx(xm, ym, pw, ph)
 
-// ---- optional second pass on a zoomed crop (Research a33u) -------------------------------------
+// ---- second pass on a zoomed crop (Research a33u; --no-zoom skips it) -------------------------------------
 var zoomInfo: Any = NSNull()
 if zoom {
     // crop centre = pass-1 answer mapped plainly (no tall169), as in Research's reference that measured
-    // the gain. ponytail: GRAVITY_CLICK_ZOOM_TALL169=1 centres on the tall169 point instead, for
-    // Research's A/B (reaches the app only with GRAVITY_CLICK_DIRECT=1); drop after their rerun.
-    let (cx, cy) = ProcessInfo.processInfo.environment["GRAVITY_CLICK_ZOOM_TALL169"] == "1"
-        ? (ix, iy) : (min(max(xm / FRAME * pw, 0), pw - 1), min(max(ym / FRAME * ph, 0), ph - 1))
+    // the gain; tall169 stays for the pass-1 point used when pass 2 has no box
+    let cx = min(max(xm / FRAME * pw, 0), pw - 1), cy = min(max(ym / FRAME * ph, 0), ph - 1)
     let cw = (ZOOM_FRACTION * pw).rounded(), ch = (ZOOM_FRACTION * ph).rounded()
     let x0 = min(max((cx - cw / 2).rounded(), 0), pw - cw), y0 = min(max((cy - ch / 2).rounded(), 0), ph - ch)
     // pixels as stored: drawn into a context of the image's own RGB colour space, so no colour matching
