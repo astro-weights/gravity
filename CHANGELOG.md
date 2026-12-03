@@ -4,6 +4,10 @@ All notable changes to gravity are listed here. gravity is a fork of llama.cpp; 
 
 ## [Unreleased]
 
+### Added
+
+- `gravity click` can ask a model server on another machine: `--server URL` (`--url` still works; env `GRAVITY_BASE_URL`; a trailing `/v1` is fine) and `--api-key KEY` (env `GRAVITY_API_KEY`) send the screenshot there with `Authorization: Bearer`. Because the screenshot leaves your Mac, it asks once in the terminal per remote server (`scheme://host:port`, kept in `~/Library/Application Support/gravity/remote-hosts`) and sends nothing without that answer; redirects are not followed. Loopback servers are unchanged.
+
 ### Changed
 
 - `gravity serve` and `gravity run` refuse to start llama-server on a `--host` beyond this machine (anything but 127.x, localhost, ::1 or a `.sock` path) unless an API key is set (`--api-key`, `--api-key-file` or `LLAMA_API_KEY`); with a key they turn `/slots` and the web UI off unless you pass `--slots` or `--webui`. Loopback launches are unchanged.

@@ -60,16 +60,25 @@ enum ClickError: Error {
     }
 }
 
-/// The llama-server (OpenAI API) to ask.
+/// A redirect would carry the screenshot and the API key to a host the user never allowed: refuse all.
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
+                    newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+
+/// The llama-server (OpenAI API) to ask. With `apiKey`, every request carries `Authorization: Bearer KEY`.
 struct Server {
     var url: String
+    var apiKey: String?
 
     var noServer: String { "no server at \(url); start one with gravity serve -m MODEL.gguf --mmproj MMPROJ.gguf (see docs)" }
 
     /// GET (no body) or POST JSON to the server; the reply body.
     func call(_ path: String, _ body: [String: Any]? = nil) throws -> Data {
-        guard let u = URL(string: (url.hasSuffix("/") ? String(url.dropLast()) : url) + path) else { throw ClickError.input("bad --url '\(url)'") }
+        guard let u = URL(string: (url.hasSuffix("/") ? String(url.dropLast()) : url) + path) else { throw ClickError.input("bad server URL '\(url)'") }
         var req = URLRequest(url: u, timeoutInterval: 300)
+        if let k = apiKey, !k.isEmpty { req.setValue("Bearer \(k)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -79,7 +88,7 @@ struct Server {
         var respErr: Error?
         var respCode = 0
         let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { d, r, e in
+        session.dataTask(with: req) { d, r, e in
             respData = d; respErr = e; respCode = (r as? HTTPURLResponse)?.statusCode ?? 0
             done.signal()
         }.resume()
@@ -92,6 +101,36 @@ struct Server {
         guard respCode == 200, let rd = respData else { throw ClickError.input("server at \(url) answered HTTP \(respCode) on \(path)") }
         return rd
     }
+}
+
+// ---- where screenshots may go ----------------------------------------------------------------------
+/// OpenAI-style base URLs end in /v1 and gravity adds /v1/... itself: drop trailing "/" and "/v1".
+func normalizeServerURL(_ u: String) -> String {
+    var s = u
+    while s.hasSuffix("/") { s.removeLast() }
+    if s.hasSuffix("/v1") { s.removeLast(3) }
+    while s.hasSuffix("/") { s.removeLast() }
+    return s
+}
+/// Loopback address or localhost; the same rule as local_host() in scripts/gravity (lower-case host, no brackets).
+func isLocalHost(_ h: String) -> Bool {
+    h.isEmpty || h == "localhost" || h == "::1" || h.range(of: #"^127\.[0-9.]*\.[0-9.]*\.[0-9.]*$"#, options: .regularExpression) != nil
+}
+/// "scheme://host:port" of a server URL (port filled in for http and https), and whether it is this machine.
+/// nil: no host. scripts/gravity builds the same string, because the wrapper writes what this file reads.
+func serverOrigin(_ url: String) -> (origin: String, local: Bool)? {
+    guard let u = URL(string: url), let scheme = u.scheme?.lowercased(), let h = u.host?.lowercased(), !h.isEmpty else { return nil }
+    let port = u.port ?? (scheme == "http" ? 80 : scheme == "https" ? 443 : nil)
+    return ("\(scheme)://\(h.contains(":") ? "[\(h)]" : h)" + (port.map { ":\($0)" } ?? ""), isLocalHost(h))
+}
+/// File of the servers the user allowed to get screenshots, one origin per line.
+func remoteHostsFile() -> String {
+    let c = ProcessInfo.processInfo.environment["GRAVITY_CONFIG_DIR"] ?? ""
+    return (c.isEmpty ? NSHomeDirectory() + "/Library/Application Support/gravity" : c) + "/remote-hosts"
+}
+func remoteAllowed(_ origin: String) -> Bool {
+    ((try? String(contentsOfFile: remoteHostsFile(), encoding: .utf8)) ?? "")
+        .split(whereSeparator: \.isNewline).contains { $0.trimmingCharacters(in: .whitespaces) == origin }
 }
 
 /// The profile for a run: `name` (granite or qwen) or, if nil, from the server's model name; `preset`
