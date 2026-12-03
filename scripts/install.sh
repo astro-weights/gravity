@@ -84,7 +84,7 @@ Build from source instead: https://github.com/astro-weights/gravity"
 
     line=$("$prefix/bin/gravity" --version 2>&1 | grep '^gravity ') ||
         die "installed gravity does not report a gravity version"
-    echo "Installed $line: $prefix/bin/gravity (serve, cli, repack)"
+    echo "Installed $line: $prefix/bin/gravity (run, serve, cli, repack; click on macOS)"
 
     # 0.1.0-0.1.3 put the llama.cpp binaries themselves in bin
     for b in llama-server llama-cli llama-gravity-repack; do
