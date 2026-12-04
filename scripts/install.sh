@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the gravity release binaries for macOS on Apple Silicon (Metal).
+# Install the gravity release binaries: macOS on Apple Silicon (Metal) or Linux x86_64 (CPU).
 #
 #   curl -fsSL https://raw.githubusercontent.com/astro-weights/gravity/main/scripts/install.sh | sh
 #
@@ -22,16 +22,21 @@ die() {
 }
 
 main() {
-    version=${GRAVITY_VERSION:-0.1.4}
+    version=${GRAVITY_VERSION:-0.1.6}
     prefix=${GRAVITY_PREFIX:-$HOME/.local}
-    name="gravity-$version-macos-arm64"
-    url="https://github.com/astro-weights/gravity/releases/download/gravity-v$version/$name.tar.gz"
-
+    os=$(uname -s)
+    arch=$(uname -m)
     # hw.optional.arm64 is 1 on Apple Silicon, also from a shell running under Rosetta
-    if [ "$(uname -s)" != Darwin ] || [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
-        die "release binaries are for macOS on Apple Silicon (arm64) only; this machine is $(uname -s) $(uname -m).
+    if [ "$os" = Darwin ] && [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+        target=macos-arm64
+    elif [ "$os" = Linux ] && [ "$arch" = x86_64 ]; then
+        target=linux-x86_64
+    else
+        die "release binaries are for macOS on Apple Silicon (arm64) and Linux x86_64 (CPU) only; this machine is $os $arch.
 Build from source instead: https://github.com/astro-weights/gravity"
     fi
+    name="gravity-$version-$target"
+    url="https://github.com/astro-weights/gravity/releases/download/gravity-v$version/$name.tar.gz"
 
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
@@ -45,7 +50,12 @@ Build from source instead: https://github.com/astro-weights/gravity"
         die "download failed: $url.sha256"
 
     want=$(cut -d ' ' -f 1 "$tmp/$name.tar.gz.sha256")
-    got=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d ' ' -f 1)
+    # minimal Linux images have sha256sum but no (perl) shasum
+    if command -v shasum >/dev/null 2>&1; then
+        got=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d ' ' -f 1)
+    else
+        got=$(sha256sum "$tmp/$name.tar.gz" | cut -d ' ' -f 1)
+    fi
     [ -n "$want" ] && [ "$want" = "$got" ] ||
         die "checksum mismatch for $name.tar.gz (expected '$want', got '$got'); nothing installed"
     echo "Checksum OK"
@@ -60,10 +70,11 @@ Build from source instead: https://github.com/astro-weights/gravity"
     for f in "$src"/libexec/gravity/* "$src/bin/gravity"; do
         d=$prefix/${f#"$src"/}
         # copy then rename: overwriting a running or signed binary in place can make macOS kill it
-        # (cp -R: libexec/gravity also holds a directory, "Gravity Click.app")
+        # cp -R: libexec/gravity also holds a directory, "Gravity Click.app"
+        # -P: the Linux package keeps shared-library soname links as links
         new=$(dirname "$d")/.$(basename "$d").new
         rm -rf "$new"
-        cp -R "$f" "$new"
+        cp -RP "$f" "$new"
         [ ! -d "$d" ] || rm -rf "$d"  # mv would put the new directory inside the old one
         mv -f "$new" "$d"
     done
@@ -73,7 +84,7 @@ Build from source instead: https://github.com/astro-weights/gravity"
 
     line=$("$prefix/bin/gravity" --version 2>&1 | grep '^gravity ') ||
         die "installed gravity does not report a gravity version"
-    echo "Installed $line: $prefix/bin/gravity (serve, cli, repack)"
+    echo "Installed $line: $prefix/bin/gravity (run, serve, cli, repack; click on macOS)"
 
     # 0.1.0-0.1.3 put the llama.cpp binaries themselves in bin
     for b in llama-server llama-cli llama-gravity-repack; do
